@@ -1,60 +1,67 @@
+// The shared record store: validation, atomic changes, failures and reset. Upgrades are in walletMigration.test.ts.
 import assert from 'node:assert/strict'
+import { readdirSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { createMockBackend, DEMO_SESSION_KEY } from '../src/app/backend/mock/mockBackend.ts'
-import { seedRecords } from '../src/app/backend/mock/seed.ts'
-import { BACKUP_KEY, createRecordsStore, isDemoRecords, MOCK_CONFIRMED_BOOKING_ID, RECORDS_KEY, SCHEMA_VERSION, V1_BACKUP_KEY } from '../src/app/backend/mock/storage.ts'
+import { seedRecords, type DemoRecords } from '../src/app/backend/mock/seed.ts'
+import { createRecordsStore, isDemoRecords, LEGACY_RECORDS_KEY, RECORDS_KEY, SCHEMA_VERSION } from '../src/app/backend/mock/storage.ts'
 import { driverInput, memory, NOW, refuses, setup, vehicleInput } from './support/records.ts'
 
 const seed = () => seedRecords(NOW)
-const envelope = (values: Map<string, string>) => JSON.parse(values.get(RECORDS_KEY)!) as { schemaVersion: number; data: ReturnType<typeof seed> }
+const envelope = (saved: Map<string, string>) => JSON.parse(saved.get(RECORDS_KEY)!) as { schemaVersion: number; data: DemoRecords }
+const open = (backing: ReturnType<typeof memory>, now = NOW) => createRecordsStore(backing.documents, backing.store, () => now)
 
-test('seed data is written once, with the schema version, and is valid', () => {
-  const { store, values } = memory()
+test('seed data is written once, with the schema version, and is valid', async () => {
+  const backing = memory()
   assert.ok(isDemoRecords(seed()))
-  createRecordsStore(store, seed).read()
-  assert.equal(envelope(values).schemaVersion, SCHEMA_VERSION)
-  // A later start, even with a different seed, keeps what is stored.
-  const again = createRecordsStore(store, () => ({ drivers: [], vehicles: [], bookings: [], trips: [], tripEvents: [] })).read()
-  assert.equal(again.drivers.length, 30)
+  await open(backing).read()
+  assert.equal(envelope(backing.saved).schemaVersion, SCHEMA_VERSION)
+  assert.deepEqual(envelope(backing.saved).data, seed())
+  // A later start keeps what is stored, and localStorage gets no record at all.
+  const before = [...backing.saved]
+  await open(backing, new Date('2027-06-01T00:00:00Z')).read()
+  assert.deepEqual([...backing.saved], before)
+  assert.equal(backing.values.size, 0)
 })
 
 test('create, update and delete survive a reload', async () => {
-  const { drivers, vehicles, open } = setup()
+  const { drivers, vehicles, open: reopen } = setup()
   const driver = await drivers.create(driverInput())
   const vehicle = await vehicles.create(vehicleInput())
   await drivers.update(driver, driverInput({ last_name: 'Changed' }))
-  await drivers.remove('demo-driver-30')
-  const next = open()
+  await drivers.remove('demo-driver-12')
+  const next = reopen()
   assert.equal((await next.drivers.get(driver))?.last_name, 'Changed')
   assert.ok(await next.vehicles.get(vehicle))
-  assert.equal(await next.drivers.get('demo-driver-30'), null)
+  assert.equal(await next.drivers.get('demo-driver-12'), null)
   assert.equal((await next.drivers.list()).length, 30)
 })
 
 test('damaged data is reported and left untouched until an explicit reset', async () => {
-  for (const raw of ['{not json', '[]', '{"schemaVersion":"1"}', '{"schemaVersion":1,"data":{"drivers":[{}],"vehicles":[],"trips":[]}}', '{"schemaVersion":0,"data":{}}']) {
-    const { values, drivers, reset, session } = setup()
-    values.set(RECORDS_KEY, raw)
+  for (const raw of ['{not json', '[]', '{"schemaVersion":"1"}', '{"schemaVersion":2,"data":{}}', '{"schemaVersion":3,"data":{"drivers":[{}],"vehicles":[],"trips":[]}}', '{"schemaVersion":0,"data":{}}']) {
+    const { saved, drivers, reset, session } = setup()
+    saved.set(RECORDS_KEY, raw)
     await assert.rejects(drivers.list(), refuses('corrupt'), raw)
     await assert.rejects(drivers.create(driverInput()), refuses('corrupt'), raw)
-    assert.equal(values.get(RECORDS_KEY), raw)
+    assert.equal(saved.get(RECORDS_KEY), raw)
     // Only the administrator may replace it.
     session.role = 'operational_dispatcher'
     await assert.rejects(reset(), refuses('forbidden'))
-    assert.equal(values.get(RECORDS_KEY), raw)
+    assert.deepEqual([...saved], [[RECORDS_KEY, raw]])
     session.role = 'administrator'
     await reset()
-    assert.equal(values.get(BACKUP_KEY), raw)
+    assert.equal(saved.get('records.reset-1'), raw)
     assert.equal((await drivers.list()).length, 30)
   }
 })
 
+const accepted = (change: (records: DemoRecords) => void) => {
+  const records = seed()
+  change(records)
+  return isDemoRecords(records)
+}
+
 test('duplicate identifiers, plates or open assignments count as damaged', () => {
-  const accepted = (change: (records: ReturnType<typeof seed>) => void) => {
-    const records = seed()
-    change(records)
-    return isDemoRecords(records)
-  }
   assert.equal(accepted((r) => { r.drivers[1].driver_code = r.drivers[0].driver_code.toLowerCase() }), false)
   assert.equal(accepted((r) => { r.vehicles[1].plate_number = 'demo-001' }), false)
   assert.equal(accepted((r) => { r.trips[1].vehicle_id = r.trips[0].vehicle_id }), false)
@@ -62,133 +69,7 @@ test('duplicate identifiers, plates or open assignments count as damaged', () =>
   assert.equal(accepted((r) => { r.trips[0].driver_id = 'nobody' }), false)
 })
 
-test('data from a newer version is never overwritten silently', async () => {
-  const { values, drivers } = setup()
-  const raw = JSON.stringify({ schemaVersion: SCHEMA_VERSION + 1, data: {} })
-  values.set(RECORDS_KEY, raw)
-  await assert.rejects(drivers.list(), refuses('newer_version'))
-  await assert.rejects(drivers.create(driverInput()), refuses('newer_version'))
-  assert.equal(values.get(RECORDS_KEY), raw)
-})
-
-test('an older version is migrated step by step and saved', () => {
-  const { store, values } = memory()
-  values.set(RECORDS_KEY, JSON.stringify({ schemaVersion: 1, data: seed() }))
-  const migrated = createRecordsStore(store, seed, {
-    1: (data) => { const records = data as ReturnType<typeof seed>; records.drivers[0].notes = 'migrated'; return records },
-  }, 2).read()
-  assert.equal(migrated.drivers[0].notes, 'migrated')
-  assert.equal(envelope(values).schemaVersion, 2)
-})
-
-/** The seed as version 1 saved it: no bookings, events or trip history fields, and vehicle 4 on_trip. */
-function versionOne() {
-  const { drivers, vehicles, trips } = seed()
-  vehicles[3].status = 'on_trip'
-  return {
-    drivers, vehicles,
-    trips: trips.map(({ id, status, assigned_at, driver_id, vehicle_id, pickup_label, dropoff_label }) =>
-      ({ id, status, assigned_at, driver_id, vehicle_id, pickup_label, dropoff_label })),
-  }
-}
-const saveVersionOne = (values: Map<string, string>, data: unknown = versionOne()) => {
-  const raw = JSON.stringify({ schemaVersion: 1, data })
-  values.set(RECORDS_KEY, raw)
-  return raw
-}
-
-test('version 1 data is migrated without making up history, and the original is kept', () => {
-  const { store, values } = memory()
-  const old = versionOne()
-  old.drivers[0].notes = 'edited by the user'
-  const raw = saveVersionOne(values, old)
-  const migrated = createRecordsStore(store, seed).read()
-
-  assert.equal(values.get(V1_BACKUP_KEY), raw)
-  assert.equal(envelope(values).schemaVersion, 2)
-  assert.deepEqual(migrated.drivers, old.drivers)
-  assert.deepEqual(migrated.vehicles, old.vehicles) // statuses are not rewritten
-  assert.deepEqual(migrated.tripEvents, [])
-  migrated.trips.forEach((trip, index) => assert.deepEqual(trip, {
-    ...old.trips[index], booking_id: null, started_at: null, completed_at: null, start_odometer_km: null, end_odometer_km: null,
-  }))
-  // The six approved bookings, none belonging to a trip, then the mock-confirmed one.
-  assert.deepEqual(migrated.bookings.map((b) => b.id), [4, 5, 6, 7, 8, 9, 10].map((n) => `demo-booking-${n}`))
-  assert.deepEqual(migrated.bookings.filter((b) => b.payment_confirmed_at).map((b) => b.id), [MOCK_CONFIRMED_BOOKING_ID])
-  assert.ok(migrated.bookings.every((b) => b.status !== 'assigned'))
-  // A second read changes nothing.
-  const saved = values.get(RECORDS_KEY)
-  createRecordsStore(store, seed).read()
-  assert.equal(values.get(RECORDS_KEY), saved)
-  // Putting the original back and migrating again gives the same result, with nothing duplicated.
-  values.set(RECORDS_KEY, raw)
-  assert.deepEqual(createRecordsStore(store, seed).read(), migrated)
-  assert.equal(values.get(RECORDS_KEY), saved)
-  assert.equal(values.get(V1_BACKUP_KEY), raw)
-})
-
-test('a migration that cannot finish leaves version 1 data as it was', () => {
-  const full = memory()
-  const raw = saveVersionOne(full.values)
-  full.fail.write = true
-  assert.throws(() => createRecordsStore(full.store, seed).read(), refuses('storage'))
-  assert.equal(full.values.get(RECORDS_KEY), raw)
-
-  // The backup fits but the new data does not.
-  const partial = memory()
-  const original = saveVersionOne(partial.values)
-  const store = { ...partial.store, setItem: (key: string, value: string) => {
-    if (key === RECORDS_KEY) throw new Error('QuotaExceededError')
-    partial.values.set(key, value)
-  } }
-  assert.throws(() => createRecordsStore(store, seed).read(), refuses('storage'))
-  assert.equal(partial.values.get(RECORDS_KEY), original)
-  assert.equal(partial.values.get(V1_BACKUP_KEY), original)
-
-  for (const data of [null, {}, { drivers: [], vehicles: [], trips: 'x' }, { drivers: [{}], vehicles: [], trips: [] }, { drivers: [], vehicles: [], trips: [null] }]) {
-    const damaged = memory()
-    const bad = saveVersionOne(damaged.values, data)
-    assert.throws(() => createRecordsStore(damaged.store, seed).read(), refuses('corrupt'), bad)
-    assert.equal(damaged.values.get(RECORDS_KEY), bad)
-    assert.equal(damaged.values.get(V1_BACKUP_KEY), undefined)
-  }
-})
-
-test('saved data without the mock-confirmed booking gets it once, and keeps everything else', () => {
-  const { store, values, fail } = memory()
-  const old = seed()
-  old.bookings = old.bookings.filter((b) => b.id !== MOCK_CONFIRMED_BOOKING_ID)
-  old.drivers[0].notes = 'edited by the user'
-  old.bookings[3].status = 'cancelled'
-  const raw = JSON.stringify({ schemaVersion: 2, data: old })
-  values.set(RECORDS_KEY, raw)
-
-  // Reading still works when the addition cannot be saved.
-  fail.write = true
-  assert.equal(createRecordsStore(store, seed).read().bookings.length, 10)
-  assert.equal(values.get(RECORDS_KEY), raw)
-  fail.write = false
-
-  const first = createRecordsStore(store, seed).read()
-  const saved = values.get(RECORDS_KEY)
-  for (let load = 0; load < 3; load += 1) createRecordsStore(store, seed).read()
-  assert.equal(values.get(RECORDS_KEY), saved)
-  assert.equal(first.bookings.filter((b) => b.id === MOCK_CONFIRMED_BOOKING_ID).length, 1)
-  assert.deepEqual({ ...first, bookings: first.bookings.filter((b) => b.id !== MOCK_CONFIRMED_BOOKING_ID) }, old)
-
-  // A booking already stored under that id is left as it is, even once assigned or changed.
-  const changed = envelope(values)
-  changed.data.bookings.find((b) => b.id === MOCK_CONFIRMED_BOOKING_ID)!.status = 'cancelled'
-  values.set(RECORDS_KEY, JSON.stringify(changed))
-  assert.deepEqual(createRecordsStore(store, seed).read(), changed.data)
-})
-
 test('inconsistent booking, trip or event links count as damaged', () => {
-  const accepted = (change: (records: ReturnType<typeof seed>) => void) => {
-    const records = seed()
-    change(records)
-    return isDemoRecords(records)
-  }
   assert.equal(accepted((r) => { r.trips[1].booking_id = r.trips[0].booking_id }), false)
   assert.equal(accepted((r) => { r.trips[0].booking_id = 'nothing' }), false)
   assert.equal(accepted((r) => { r.bookings[0].status = 'new' }), false)
@@ -198,43 +79,186 @@ test('inconsistent booking, trip or event links count as damaged', () => {
   assert.equal(accepted((r) => { r.trips[0].start_odometer_km = -1 }), false)
 })
 
+test('inconsistent wallets, ledger entries, rates or opening balances count as damaged', () => {
+  assert.equal(accepted(() => {}), true)
+  const broken: Record<string, (r: DemoRecords) => void> = {
+    'balance without an entry': (r) => { r.driverWallets[0].earned_payout_centavos = 1 },
+    'balance differs from its entries': (r) => { r.driverWallets[1].prepaid_load_centavos += 1 },
+    'fraction of a centavo': (r) => { r.driverWallets[0].earned_payout_centavos = 0.5 },
+    'negative balance': (r) => { r.driverWallets[0].earned_payout_centavos = -1 },
+    'missing wallet': (r) => { r.driverWallets.shift() },
+    'second wallet': (r) => { r.driverWallets.push({ ...r.driverWallets[0] }) },
+    'wallet without a driver': (r) => { r.driverWallets[0].driver_id = 'nobody' },
+    'changed entry': (r) => { r.walletTransactions[0].amount_centavos += 1 },
+    'wrong balance after': (r) => { r.walletTransactions[0].balance_after_centavos += 1 },
+    'missing opening entry': (r) => { r.walletTransactions.shift() },
+    'repeated opening entry': (r) => {
+      r.walletTransactions.push({ ...r.walletTransactions[0], id: 'again', balance_after_centavos: 500_000 })
+      r.driverWallets[1].earned_payout_centavos = 500_000
+    },
+    'opening balance for a driver not on the list': (r) => { r.walletSetup.opening_balance_driver_ids.shift() },
+    'two current rates': (r) => { r.fareSplitRules.push({ ...r.fareSplitRules[0], id: 'again' }) },
+    'no current rate': (r) => { r.fareSplitRules.shift() },
+    'rate above 100%': (r) => { r.fareSplitRules[0].driver_share_bps = 10_001 },
+    'zero rate': (r) => { r.fareSplitRules[0].driver_share_bps = 0 },
+    'invalid rate on a trip': (r) => { r.trips[0].driver_share_bps = 85.5 },
+  }
+  for (const [name, change] of Object.entries(broken)) assert.equal(accepted(change), false, name)
+})
+
+test('data from a newer version is never overwritten silently', async () => {
+  const { saved, drivers } = setup()
+  const raw = JSON.stringify({ schemaVersion: SCHEMA_VERSION + 1, data: {} })
+  saved.set(RECORDS_KEY, raw)
+  await assert.rejects(drivers.list(), refuses('newer_version'))
+  await assert.rejects(drivers.create(driverInput()), refuses('newer_version'))
+  assert.equal(saved.get(RECORDS_KEY), raw)
+})
+
+test('a change is saved completely, or not at all', async () => {
+  const backing = memory()
+  const store = open(backing)
+  await store.read()
+  const before = [...backing.saved]
+  const refused: [string, (r: DemoRecords) => unknown, ReturnType<typeof refuses> | RegExp][] = [
+    ['throws halfway', (r) => { r.drivers[0].notes = 'half'; throw new Error('stop') }, /stop/],
+    ['leaves the records inconsistent', (r) => { r.driverWallets[0].prepaid_load_centavos = 5 }, refuses('blocked')],
+    ['waits for something', async (r) => { r.drivers[0].notes = 'late'; await Promise.resolve() }, /must not wait/],
+  ]
+  for (const [name, change, expected] of refused) {
+    await assert.rejects(store.update(change), expected, name)
+    assert.deepEqual([...backing.saved], before, name)
+  }
+  assert.equal(await store.update((r) => { r.drivers[0].notes = 'done'; return 'result' }), 'result')
+  assert.equal((await open(backing).read()).drivers[0].notes, 'done')
+})
+
+test('ledger entries, saved trip rates, past rates and the wallet setup can never be altered', async () => {
+  const backing = memory()
+  const store = open(backing)
+  await store.read()
+  const before = [...backing.saved]
+  const first = (r: DemoRecords) => r.walletTransactions[0]
+  const altered: Record<string, (r: DemoRecords) => unknown> = {
+    'an entry and its balance together': (r) => {
+      first(r).amount_centavos = first(r).balance_after_centavos = 1
+      r.driverWallets.find((w) => w.driver_id === first(r).driver_id)!.earned_payout_centavos = 1
+    },
+    'an entry description': (r) => { first(r).description = 'Trip earnings' },
+    'the rate of an assigned trip': (r) => { r.trips[0].driver_share_bps = 9000 },
+    'a missing rate filled in later': (r) => { r.trips[3].driver_share_bps = 8500 },
+    'a rate in place': (r) => { r.fareSplitRules[0].driver_share_bps = 8000 },
+    'the reference date': (r) => { r.walletSetup.eligibility_reference_date = '2027-01-01' },
+    'an opening balance removed completely': (r) => {
+      const { driver_id } = first(r)
+      r.walletTransactions = r.walletTransactions.filter((e) => e.driver_id !== driver_id)
+      r.walletSetup.opening_balance_driver_ids = r.walletSetup.opening_balance_driver_ids.filter((id) => id !== driver_id)
+      Object.assign(r.driverWallets.find((w) => w.driver_id === driver_id)!, { earned_payout_centavos: 0, prepaid_load_centavos: 0 })
+    },
+  }
+  for (const [name, change] of Object.entries(altered)) {
+    await assert.rejects(store.update(change), refuses('blocked'), name)
+    assert.deepEqual([...backing.saved], before, name)
+  }
+})
+
+test('a closed share rate cannot be rewritten or reactivated, and the current one can still be changed', async () => {
+  const context = setup()
+  await context.wallet.setRate('city_ride', 8000)
+  const store = open(context)
+  const before = [...context.saved]
+  const closed = (r: DemoRecords) => r.fareSplitRules.find((rule) => !rule.is_active)!
+  const altered: Record<string, (r: DemoRecords) => void> = {
+    'the end date': (r) => { closed(r).effective_until = '2030-01-01T00:00:00.000Z' },
+    'who set it': (r) => { closed(r).changed_by = 'administrator' },
+    // The current rule is closed in its place, so that there is still exactly one.
+    'reactivated': (r) => {
+      const past = closed(r)
+      const current = r.fareSplitRules.find((rule) => rule.service_type === past.service_type && rule.is_active)!
+      Object.assign(past, { is_active: true, effective_until: null })
+      Object.assign(current, { is_active: false, effective_until: '2030-01-01T00:00:00.000Z' })
+    },
+  }
+  for (const [name, change] of Object.entries(altered)) {
+    await assert.rejects(store.update(change), refuses('blocked'), name)
+    assert.deepEqual([...context.saved], before, name)
+  }
+  await context.wallet.setRate('city_ride', 8250)
+  const history = (await context.wallet.listRates()).filter((rule) => rule.service_type === 'city_ride')
+  assert.deepEqual(history.map((rule) => [rule.driver_share_bps, rule.is_active]), [[8250, true], [8000, false], [8500, false]])
+})
+
+test('changes made at the same time by two instances are all kept', async () => {
+  const backing = memory()
+  const tabs = [setup('administrator', backing), setup('administrator', backing)]
+  await Promise.all(tabs.flatMap((tab, t) => Array.from({ length: 20 }, (_, n) => [
+    tab.drivers.create(driverInput({ driver_code: `TAB${t}-D${n}` })),
+    tab.vehicles.create(vehicleInput({ vehicle_code: `TAB${t}-V${n}`, plate_number: `TAB${t} ${n}` })),
+  ]).flat()))
+  const { data } = envelope(backing.saved)
+  assert.deepEqual([data.drivers.length, data.vehicles.length, data.driverWallets.length], [70, 49, 70])
+})
+
 test('storage failures are reported and leave saved data unchanged', async () => {
   const blocked = setup()
   blocked.fail.read = true
   await assert.rejects(blocked.drivers.list(), refuses('storage'))
+  await assert.rejects(blocked.drivers.create(driverInput()), refuses('storage'))
+  await assert.rejects(blocked.wallet.getOverview(), refuses('storage'))
+  assert.equal(blocked.values.size, 0) // nothing goes to localStorage instead
 
   const full = setup()
   await full.drivers.list()
-  const before = full.values.get(RECORDS_KEY)
+  const before = [...full.saved]
   full.fail.write = true
   await assert.rejects(full.drivers.create(driverInput()), refuses('storage'))
+  await assert.rejects(full.wallet.setRate('city_ride', 8000), refuses('storage'))
   await assert.rejects(full.reset(), refuses('storage'))
-  assert.equal(full.values.get(RECORDS_KEY), before)
+  assert.deepEqual([...full.saved], before)
+  assert.equal((await full.drivers.list()).length, 30) // what is saved can still be read
 
-  // Even when the first save fails, the demo can still be read.
+  // Records that cannot be saved are not shown as if they were.
   const empty = setup()
   empty.fail.write = true
-  assert.equal((await empty.drivers.list()).length, 30)
+  await assert.rejects(empty.drivers.list(), refuses('storage'))
+  assert.equal(empty.saved.size, 0)
 })
 
-test('reset restores the starting records and keeps a backup; only the administrator may discard data', async () => {
-  const { drivers, reset, session, values } = setup()
+test('reset keeps a backup of every earlier state, and only the administrator may discard data', async () => {
+  const { drivers, reset, session, saved } = setup()
   await drivers.create(driverInput())
-  const changed = values.get(RECORDS_KEY)
-  session.role = 'operational_dispatcher'
-  await assert.rejects(reset(), refuses('forbidden'))
-  session.role = null
-  await assert.rejects(reset(), refuses('forbidden'))
+  const changed = saved.get(RECORDS_KEY)
+  for (const role of ['operational_dispatcher', null] as const) {
+    session.role = role
+    await assert.rejects(reset(), refuses('forbidden'))
+  }
   session.role = 'administrator'
   await reset()
-  assert.equal(values.get(BACKUP_KEY), changed)
-  assert.deepEqual(envelope(values).data, seed())
+  assert.equal(saved.get('records.reset-1'), changed)
+  assert.deepEqual(envelope(saved).data, seed())
+
+  await drivers.create(driverInput({ driver_code: 'SECOND' }))
+  const second = saved.get(RECORDS_KEY)
+  await reset()
+  assert.deepEqual([saved.get('records.reset-1'), saved.get('records.reset-2')], [changed, second])
+})
+
+test('operational records are written only through the store, and never to localStorage', () => {
+  const folder = new URL('../src/app/backend/mock/', import.meta.url)
+  for (const file of readdirSync(folder)) {
+    const source = readFileSync(new URL(file, folder), 'utf8')
+    assert.doesNotMatch(source, /store\.write\(|records\.write\(/, file)
+    // The only localStorage writes in the mock backend are the demo sign-in and sign-out.
+    if (file === 'mockBackend.ts') assert.deepEqual(source.match(/\.(setItem|removeItem)\([^,)]*/g), ['.setItem(DEMO_SESSION_KEY', '.removeItem(DEMO_SESSION_KEY'])
+    else assert.doesNotMatch(source, /\.(setItem|removeItem)\(/, file)
+    if (file !== 'storage.ts') assert.doesNotMatch(source, new RegExp(`LEGACY_RECORDS_KEY|'${LEGACY_RECORDS_KEY}'`), file)
+  }
 })
 
 test('changes to records appear in the dashboard queues and counts', async () => {
-  const { store, values } = memory()
+  const { store, values, documents } = memory()
   values.set(DEMO_SESSION_KEY, 'admin@demo.invalid')
-  const { data, records } = createMockBackend(store)
+  const { data, records } = createMockBackend(store, documents)
   const registry = records!
   const qualified = await data.metrics.drivers()
   const available = await data.metrics.vehicles()

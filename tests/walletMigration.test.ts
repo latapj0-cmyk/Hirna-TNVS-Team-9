@@ -1,0 +1,243 @@
+// Upgrading version 1 and 2 demo records from localStorage to version 3 in the document database.
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { MOCK_CONFIRMED_BOOKING_ID, seedOperations, seedRecords, type DemoRecords, type Operations } from '../src/app/backend/mock/seed.ts'
+import { createRecordsStore, LEGACY_RECORDS_KEY, RECORDS_KEY } from '../src/app/backend/mock/storage.ts'
+import { driverEligibility } from '../src/features/drivers/rules.ts'
+import { addDays } from '../src/utils/datetime.ts'
+import { driverInput, memory, NOW, refuses, setup, TODAY, vehicleInput } from './support/records.ts'
+
+const later = (days: number) => new Date(NOW.getTime() + days * 86_400_000)
+const stored = (saved: Map<string, string>) => JSON.parse(saved.get(RECORDS_KEY)!) as { schemaVersion: number; data: DemoRecords }
+
+/** The seed exactly as version 2 saved it: no share rate on trips. */
+function versionTwo(): Operations {
+  const data = seedOperations(NOW)
+  for (const trip of data.trips) delete (trip as Partial<typeof trip>).driver_share_bps
+  return data
+}
+/** The seed as version 1 saved it: no bookings, events or trip history fields, and vehicle 4 on_trip. */
+function versionOne() {
+  const { drivers, vehicles, trips } = versionTwo()
+  vehicles[3].status = 'on_trip'
+  return {
+    drivers, vehicles,
+    trips: trips.map(({ id, status, assigned_at, driver_id, vehicle_id, pickup_label, dropoff_label }) =>
+      ({ id, status, assigned_at, driver_id, vehicle_id, pickup_label, dropoff_label })),
+  }
+}
+/** Saved in localStorage, with spacing the app would not write itself, so any rewrite would show. */
+function legacy(data: unknown, version = 2, now = NOW) {
+  const backing = memory()
+  const raw = JSON.stringify({ schemaVersion: version, data }, null, 1)
+  backing.values.set(LEGACY_RECORDS_KEY, raw)
+  return { ...backing, raw, open: () => createRecordsStore(backing.documents, backing.store, () => now) }
+}
+
+test('version 2 is upgraded once: every record is kept, and the original text is backed up and left alone', async () => {
+  const old = versionTwo()
+  old.drivers[0].notes = 'edited by the user ₱'
+  old.drivers.push({ ...driverInput({ driver_code: 'OWN-1', status: 'qualified' }), id: 'user-made', created_at: NOW.toISOString(), updated_at: NOW.toISOString() })
+  const t = legacy(old)
+  const records = await t.open().read()
+
+  const { walletSetup, fareSplitRules, driverWallets, walletTransactions, ...operations } = records
+  assert.deepEqual(operations, { ...old, trips: old.trips.map((trip) => ({ ...trip, driver_share_bps: null })) })
+  assert.equal(t.values.get(LEGACY_RECORDS_KEY), t.raw)
+  assert.deepEqual([...t.saved.keys()].sort(), [RECORDS_KEY, 'records.v2-1'])
+  assert.equal(t.saved.get('records.v2-1'), t.raw)
+  assert.equal(stored(t.saved).schemaVersion, 3)
+  assert.deepEqual(walletSetup, {
+    source: 'upgrade', from_version: 2, backup_key: 'records.v2-1', created_at: NOW.toISOString(),
+    eligibility_reference_date: TODAY, opening_balance_driver_ids: walletSetup.opening_balance_driver_ids,
+  })
+  assert.equal(driverWallets.length, 31)
+  assert.equal(fareSplitRules.length, 5)
+  assert.ok(walletTransactions.every((entry) => entry.transaction_type === 'opening_balance' && entry.trip_id === null))
+
+  // Opening the app again, or changing the old text, makes no difference any more.
+  const after = [...t.saved]
+  t.values.set(LEGACY_RECORDS_KEY, '{broken')
+  for (let load = 0; load < 3; load += 1) assert.deepEqual(await t.open().read(), records)
+  t.fail.legacy = true
+  await t.open().read()
+  assert.deepEqual([...t.saved], after)
+})
+
+test('opening balances go to eligible seeded drivers only, judged by the existing rule on the recorded date', async () => {
+  const old = versionTwo()
+  const own = { ...old.drivers[1], id: 'user-made', driver_code: 'OWN-1', lto_license_number: null }
+  old.drivers.push(own) // eligible, but not a seeded demo driver
+  old.drivers.find((d) => d.id === 'demo-driver-20')!.status = 'suspended' // changed by the user
+  const t = legacy(old)
+  const { drivers, driverWallets, walletTransactions, walletSetup } = await t.open().read()
+
+  const eligible = drivers.filter((d) => driverEligibility(d, TODAY).result === 'met').map((d) => d.id)
+  assert.ok(eligible.includes('user-made'))
+  assert.deepEqual(walletSetup.opening_balance_driver_ids, eligible.filter((id) => id !== 'user-made'))
+  assert.deepEqual(walletSetup.opening_balance_driver_ids, [2, 3, 4, 5, 6, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30].map((n) => `demo-driver-${n}`))
+  for (const wallet of driverWallets) {
+    const granted = walletSetup.opening_balance_driver_ids.includes(wallet.driver_id)
+    const load = wallet.driver_id === 'demo-driver-6' ? 2_000 : 80_000
+    assert.deepEqual([wallet.earned_payout_centavos, wallet.prepaid_load_centavos], granted ? [250_000, load] : [0, 0], wallet.driver_id)
+    const entries = walletTransactions.filter((entry) => entry.driver_id === wallet.driver_id)
+    assert.deepEqual(entries.map((e) => [e.id, e.amount_centavos]), granted
+      ? [[`opening-${wallet.driver_id}-earned_payout`, 250_000], [`opening-${wallet.driver_id}-prepaid_load`, load]] : [], wallet.driver_id)
+  }
+})
+
+test('an ineligible demo-driver-6 gets nothing, and later eligibility changes nothing', async () => {
+  const old = versionTwo()
+  old.drivers[5].status = 'suspended'
+  const t = legacy(old)
+  const balances = (records: DemoRecords) => records.driverWallets.map((w) => [w.driver_id, w.earned_payout_centavos, w.prepaid_load_centavos])
+  const first = await t.open().read()
+  assert.deepEqual(balances(first)[5], ['demo-driver-6', 0, 0])
+  await t.open().update((records) => {
+    records.drivers[5].status = 'qualified' // eligible now
+    records.drivers[1].license_valid_until = '2020-01-01' // no longer eligible
+  })
+  const muchLater = await createRecordsStore(t.documents, t.store, () => later(400)).read()
+  assert.deepEqual(balances(muchLater), balances(first))
+  assert.deepEqual([muchLater.walletTransactions, muchLater.walletSetup], [first.walletTransactions, first.walletSetup])
+})
+
+test('the Manila date of the upgrade decides who is eligible', async () => {
+  // Demo driver 2's licence is valid for 12 days after seeding, and every drug test for 150.
+  for (const [days, count, hasDriver2] of [[0, 23, true], [12, 23, true], [13, 22, false], [150, 22, false], [151, 0, false]] as const) {
+    const { walletSetup, walletTransactions } = await legacy(versionTwo(), 2, later(days)).open().read()
+    assert.equal(walletSetup.eligibility_reference_date, addDays(TODAY, days))
+    assert.equal(walletSetup.opening_balance_driver_ids.length, count, `${days} days`)
+    assert.equal(walletSetup.opening_balance_driver_ids.includes('demo-driver-2'), hasDriver2, `${days} days`)
+    assert.equal(walletTransactions.length, count * 2)
+  }
+  // 16:30 UTC is already the next day in Manila.
+  assert.equal((await legacy(versionTwo(), 2, new Date('2026-12-03T16:30:00Z')).open().read()).walletSetup.eligibility_reference_date, '2026-12-04')
+})
+
+test('no booking link, rate, settlement or earning is made up for an existing trip', async () => {
+  const old = versionTwo()
+  const t = legacy(old)
+  const records = await t.open().read()
+  assert.ok(records.trips.every((trip) => trip.driver_share_bps === null))
+  assert.deepEqual(records.trips.map((trip) => trip.booking_id), old.trips.map((trip) => trip.booking_id))
+  assert.deepEqual(Object.keys(records).sort(), ['bookings', 'driverWallets', 'drivers', 'fareSplitRules', 'tripEvents', 'trips', 'vehicles', 'walletSetup', 'walletTransactions'])
+  // Finishing such a trip later does not give it a rate either.
+  const app = setup('administrator', t)
+  await app.dispatch.complete('demo-trip-3', 99_999)
+  const row = (await app.wallet.listCompletedTrips()).find((trip) => trip.trip_id === 'demo-trip-3')!
+  assert.deepEqual([row.driver_share_bps, row.settlement, row.missing], [null, 'not_settled', ['Share rate']])
+})
+
+test('version 1 is upgraded in one step, without making up history', async () => {
+  const old = versionOne()
+  old.drivers[0].notes = 'edited by the user'
+  const t = legacy(old, 1)
+  const records = await t.open().read()
+  assert.equal(t.values.get(LEGACY_RECORDS_KEY), t.raw)
+  assert.deepEqual([...t.saved.keys()].sort(), [RECORDS_KEY, 'records.v1-1'])
+  assert.equal(t.saved.get('records.v1-1'), t.raw)
+  assert.deepEqual([records.walletSetup.from_version, records.walletSetup.backup_key], [1, 'records.v1-1'])
+  assert.deepEqual(records.drivers, old.drivers)
+  assert.deepEqual(records.vehicles, old.vehicles) // statuses are not rewritten
+  assert.deepEqual(records.tripEvents, [])
+  records.trips.forEach((trip, index) => assert.deepEqual(trip, {
+    ...old.trips[index], booking_id: null, started_at: null, completed_at: null, start_odometer_km: null, end_odometer_km: null, driver_share_bps: null,
+  }))
+  assert.deepEqual(records.bookings.map((b) => b.id), [4, 5, 6, 7, 8, 9, 10].map((n) => `demo-booking-${n}`))
+  assert.deepEqual(records.bookings.filter((b) => b.payment_confirmed_at).map((b) => b.id), [MOCK_CONFIRMED_BOOKING_ID])
+})
+
+test('version 2 data without the mock-confirmed booking gets only that one, once', async () => {
+  const old = versionTwo()
+  old.bookings = old.bookings.filter((b) => b.id !== MOCK_CONFIRMED_BOOKING_ID)
+  const { bookings } = await legacy(old).open().read()
+  assert.deepEqual(bookings.slice(0, -1), old.bookings)
+  assert.equal(bookings.at(-1)!.id, MOCK_CONFIRMED_BOOKING_ID)
+  // One already stored under that id is left as it is.
+  const changed = versionTwo()
+  changed.bookings[9].status = 'cancelled'
+  assert.deepEqual((await legacy(changed).open().read()).bookings, changed.bookings)
+})
+
+test('an upgrade that cannot be saved leaves no backup and no new records, and works when tried again', async () => {
+  for (const version of [1, 2]) {
+    const t = legacy(version === 1 ? versionOne() : versionTwo(), version)
+    t.fail.write = true
+    await assert.rejects(t.open().read(), refuses('storage'))
+    await assert.rejects(t.open().update(() => {}), refuses('storage'))
+    assert.equal(t.saved.size, 0)
+    assert.equal(t.values.get(LEGACY_RECORDS_KEY), t.raw)
+    t.fail.write = false
+    await t.open().read()
+    assert.deepEqual([t.saved.size, t.saved.get(`records.v${version}-1`), t.values.get(LEGACY_RECORDS_KEY)], [2, t.raw, t.raw])
+  }
+})
+
+test('damaged, newer or unreadable older data is not upgraded, replaced or seeded over', async () => {
+  const broken = versionTwo()
+  broken.trips[0].driver_id = 'nobody'
+  const cases: [unknown, number, 'corrupt' | 'newer_version'][] = [
+    [broken, 2, 'corrupt'], [{}, 2, 'corrupt'], [null, 1, 'corrupt'], [{ drivers: [], vehicles: [], trips: 'x' }, 1, 'corrupt'],
+    [{ drivers: [], vehicles: [], trips: [null] }, 1, 'corrupt'], [versionTwo(), 0, 'corrupt'], [versionTwo(), 3, 'corrupt'], [{}, 4, 'newer_version'],
+  ]
+  for (const [data, version, code] of cases) {
+    const t = legacy(data, version)
+    await assert.rejects(t.open().read(), refuses(code), t.raw.slice(0, 60))
+    await assert.rejects(t.open().update(() => {}), refuses(code))
+    assert.deepEqual([t.saved.size, t.values.get(LEGACY_RECORDS_KEY)], [0, t.raw])
+  }
+  // If localStorage cannot be read there may be records in it, so none are started.
+  const t = legacy(versionTwo())
+  t.fail.legacy = true
+  await assert.rejects(t.open().read(), refuses('storage'))
+  assert.equal(t.saved.size, 0)
+})
+
+test('an existing backup is never replaced', async () => {
+  const t = legacy(versionTwo())
+  t.saved.set('records.v2-1', 'an earlier backup')
+  const { walletSetup } = await t.open().read()
+  assert.deepEqual([t.saved.get('records.v2-1'), t.saved.get('records.v2-2'), walletSetup.backup_key], ['an earlier backup', t.raw, 'records.v2-2'])
+})
+
+test('when several tabs open old data at once, it is upgraded once', async () => {
+  const t = legacy(versionTwo())
+  const results = await Promise.all(Array.from({ length: 5 }, () => t.open().read()))
+  for (const records of results) assert.deepEqual(records, results[0])
+  assert.deepEqual([...t.saved.keys()].sort(), [RECORDS_KEY, 'records.v2-1'])
+})
+
+test('a first action on old data upgrades it and saves the change together', async () => {
+  const t = legacy(versionTwo())
+  const app = setup('administrator', t)
+  await app.vehicles.create(vehicleInput())
+  assert.equal(stored(t.saved).data.vehicles.length, 10)
+  assert.equal(t.saved.get('records.v2-1'), t.raw)
+  // A refused first action saves nothing at all.
+  const refused = legacy(versionTwo())
+  await assert.rejects(setup('administrator', refused).drivers.remove('demo-driver-3'), refuses('blocked'))
+  assert.equal(refused.saved.size, 0)
+})
+
+test('reset starts again from new demo data, not from the old text', async () => {
+  const old = versionTwo()
+  old.drivers[0].notes = 'edited by the user'
+  const t = legacy(old)
+  const app = setup('administrator', t)
+  await app.drivers.list()
+  const upgraded = t.saved.get(RECORDS_KEY)
+  await app.reset()
+  assert.deepEqual(stored(t.saved).data, seedRecords(NOW))
+  assert.deepEqual([t.saved.get('records.reset-1'), t.saved.get('records.v2-1'), t.values.get(LEGACY_RECORDS_KEY)], [upgraded, t.raw, t.raw])
+  assert.equal((await app.drivers.get('demo-driver-1'))!.full!.notes, null)
+
+  // Damaged old data can be replaced too. It is copied first and stays where it was.
+  const bad = memory()
+  bad.values.set(LEGACY_RECORDS_KEY, '{broken')
+  const next = setup('administrator', bad)
+  await assert.rejects(next.drivers.list(), refuses('corrupt'))
+  await next.reset()
+  assert.equal((await next.drivers.list()).length, 30)
+  assert.deepEqual([bad.saved.get('records.reset-1'), bad.values.get(LEGACY_RECORDS_KEY)], ['{broken', '{broken'])
+})

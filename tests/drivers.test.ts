@@ -101,9 +101,9 @@ test('administrator receives full records; other readers receive a reduced view'
 })
 
 test('only the administrator can change drivers, however the repository is called', async () => {
-  const { drivers, session, values } = setup()
+  const { drivers, session, saved } = setup()
   await drivers.list()
-  const before = [...values.values()]
+  const before = [...saved.values()]
   for (const role of ['operational_dispatcher', 'fleet_auditor', 'store_keeper', null] as const) {
     session.role = role
     assert.equal(can(role, 'drivers.manage'), false)
@@ -113,6 +113,6 @@ test('only the administrator can change drivers, however the repository is calle
   }
   session.role = 'store_keeper'
   await assert.rejects(drivers.list(), refuses('forbidden'))
-  assert.deepEqual([...values.values()], before)
+  assert.deepEqual([...saved.values()], before)
   assert.ok(can('administrator', 'drivers.manage'))
 })

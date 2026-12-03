@@ -1,6 +1,7 @@
-// A demo records setup over an in-memory store, with a switchable signed-in role.
+// A demo records setup over in-memory storage, with a switchable signed-in role. tests/browser/tabs.mjs covers
+// the real browser database.
+import type { DocumentStore } from '../../src/app/backend/mock/documentStore.ts'
 import { createRecords } from '../../src/app/backend/mock/repositories.ts'
-import { seedRecords } from '../../src/app/backend/mock/seed.ts'
 import { createRecordsStore, type KeyValueStore } from '../../src/app/backend/mock/storage.ts'
 import type { DriverInput } from '../../src/features/drivers/types.ts'
 import type { VehicleInput } from '../../src/features/fleet/types.ts'
@@ -10,22 +11,43 @@ import type { Team9Role } from '../../src/types/database.ts'
 export const NOW = new Date('2026-12-03T02:00:00Z')
 export const TODAY = '2026-12-03'
 
+/** localStorage (`store` over `values`) and the document database (`documents` over `saved`), kept apart as in a browser. */
 export function memory() {
   const values = new Map<string, string>()
-  const fail = { read: false, write: false }
+  const saved = new Map<string, string>()
+  const fail = { read: false, write: false, legacy: false }
   const store: KeyValueStore = {
-    getItem: (key) => { if (fail.read) throw new Error('SecurityError'); return values.get(key) ?? null },
-    setItem: (key, value) => { if (fail.write) throw new Error('QuotaExceededError'); values.set(key, value) },
+    getItem: (key) => { if (fail.legacy) throw new Error('SecurityError'); return values.get(key) ?? null },
+    setItem: (key, value) => { values.set(key, value) },
     removeItem: (key) => { values.delete(key) },
   }
-  return { store, values, fail }
+  const blocked = () => { if (fail.read) throw new RecordsError('storage', 'Not available.') }
+  const documents: DocumentStore = {
+    async read(key) {
+      blocked()
+      return saved.get(key) ?? null
+    },
+    // One transaction: `work` runs without interruption, and its two values are saved together or not at all.
+    async transact(key, work) {
+      await Promise.resolve()
+      blocked()
+      const { result, save, backup } = work(saved.get(key) ?? null, [...saved.keys()])
+      if ((save !== undefined || backup) && fail.write) throw new RecordsError('storage', 'Not saved.')
+      if (backup) {
+        if (saved.has(backup.key)) throw new RecordsError('storage', 'That key exists.')
+        saved.set(backup.key, backup.text)
+      }
+      if (save !== undefined) saved.set(key, save)
+      return result
+    },
+  }
+  return { store, values, documents, saved, fail }
 }
 
-/** `open()` builds a new instance over the same storage, as a page reload would. */
-export function setup(initial: Team9Role | null = 'administrator') {
-  const backing = memory()
+/** `open()` builds a new instance over the same storage, as a page reload or another tab would. */
+export function setup(initial: Team9Role | null = 'administrator', backing = memory()) {
   const session = { role: initial }
-  const open = () => createRecords(createRecordsStore(backing.store, () => seedRecords(NOW)), () => session.role, () => NOW)
+  const open = () => createRecords(createRecordsStore(backing.documents, backing.store, () => NOW), () => session.role, () => NOW)
   return { ...backing, session, open, ...open() }
 }
 

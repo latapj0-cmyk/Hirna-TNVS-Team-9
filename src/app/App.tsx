@@ -14,6 +14,7 @@ import { FleetPage } from '../features/fleet/FleetPage.tsx'
 import { ServiceFleetPage, ServiceVehiclePage } from '../features/fleet/ServicePages.tsx'
 import { VehicleFormPage } from '../features/fleet/VehicleFormPage.tsx'
 import { VehicleProfilePage } from '../features/fleet/VehicleProfilePage.tsx'
+import { RatePolicyPage } from '../features/wallet/RatePolicyPage.tsx'
 import { SettlementMonitorPage } from '../features/wallet/SettlementMonitorPage.tsx'
 import { WalletPage } from '../features/wallet/WalletPage.tsx'
 import { AppShell } from './AppShell.tsx'
@@ -59,6 +60,7 @@ export function App() {
                   <Route path="/dispatch/bookings/:id" element={guarded('dispatch', <BookingPage />)} />
                   <Route path="/dispatch/trips/:id" element={guarded('dispatch', <TripPage />)} />
                   <Route path="/wallet/settlements" element={<RequireModule module={moduleByKey('wallet') as AppModule}><SettlementMonitorPage /></RequireModule>} />
+                  <Route path="/wallet/rates" element={<RequireModule module={moduleByKey('wallet') as AppModule}><RatePolicyPage /></RequireModule>} />
                 </>
               )}
               <Route path="/queues/:queueKey" element={<QueuePage />} />

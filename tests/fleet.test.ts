@@ -137,9 +137,9 @@ test('search and filters narrow the directory rows', async () => {
 })
 
 test('only the administrator can change vehicles; other readers get the operational view', async () => {
-  const { vehicles, session, values } = setup()
+  const { vehicles, session, saved } = setup()
   await vehicles.list()
-  const before = [...values.values()]
+  const before = [...saved.values()]
   for (const role of ['operational_dispatcher', 'fleet_auditor', 'store_keeper', null] as const) {
     session.role = role
     await assert.rejects(vehicles.create(vehicleInput()), refuses('forbidden'))
@@ -154,5 +154,5 @@ test('only the administrator can change vehicles; other readers get the operatio
   for (const hidden of ['ownership_type', 'document_number', 'DEMO-EVIDENCE', 'notes', 'DEMO-LTO_OR']) assert.ok(!text.includes(hidden), hidden)
   session.role = 'store_keeper'
   await assert.rejects(vehicles.list(), refuses('forbidden'))
-  assert.deepEqual([...values.values()], before)
+  assert.deepEqual([...saved.values()], before)
 })

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createMockBackend, DEMO_ACCOUNTS, DEMO_SESSION_KEY } from '../src/app/backend/mock/mockBackend.ts'
-import { seedRecords } from '../src/app/backend/mock/seed.ts'
-import { MOCK_CONFIRMED_BOOKING_ID, RECORDS_KEY } from '../src/app/backend/mock/storage.ts'
+import { MOCK_CONFIRMED_BOOKING_ID, seedRecords } from '../src/app/backend/mock/seed.ts'
+import { RECORDS_KEY, SCHEMA_VERSION } from '../src/app/backend/mock/storage.ts'
 import { addDays, manilaDate } from '../src/utils/datetime.ts'
 import type { Team9Role } from '../src/types/database.ts'
 import { memory, NOW, refuses, setup } from './support/records.ts'
@@ -10,17 +10,17 @@ import { memory, NOW, refuses, setup } from './support/records.ts'
 type Data = ReturnType<typeof seedRecords>
 
 async function dashboardSetup() {
-  const { store, values } = memory()
+  const { store, values, documents, saved } = memory()
   const signIn = (role: Team9Role) => values.set(DEMO_SESSION_KEY, DEMO_ACCOUNTS.find((a) => a.role === role)!.email)
   signIn('administrator')
-  const backend = createMockBackend(store)
+  const backend = createMockBackend(store, documents)
   const records = backend.records!
   await records.dispatch.listBookings() // writes the seed
-  const stored = (): Data => (JSON.parse(values.get(RECORDS_KEY)!) as { data: Data }).data
+  const stored = (): Data => (JSON.parse(saved.get(RECORDS_KEY)!) as { data: Data }).data
   const change = (edit: (data: Data) => void) => {
     const data = stored()
     edit(data)
-    values.set(RECORDS_KEY, JSON.stringify({ schemaVersion: 2, data }))
+    saved.set(RECORDS_KEY, JSON.stringify({ schemaVersion: SCHEMA_VERSION, data }))
   }
   const today = manilaDate(new Date())
   const rides = async (from = addDays(today, -29), to = today) =>
@@ -85,25 +85,26 @@ test('dashboard responses give the auditor nothing restricted, and the store kee
 test('reset restores every collection, and opening the app again changes nothing saved', async () => {
   const t = setup()
   await t.dispatch.listBookings()
-  const seeded = (JSON.parse(t.values.get(RECORDS_KEY)!) as { data: Data }).data
+  const seeded = (JSON.parse(t.saved.get(RECORDS_KEY)!) as { data: Data }).data
   assert.deepEqual(seeded, seedRecords(NOW))
 
   await t.dispatch.assign('demo-booking-4', 'demo-driver-2', 'demo-vehicle-1')
   await t.dispatch.complete('demo-trip-3', 99_999)
   await t.dispatch.close('demo-trip-1', 'cancelled', 'Sample')
-  await t.drivers.remove('demo-driver-20')
+  await t.drivers.remove('demo-driver-12')
   await t.vehicles.remove('demo-vehicle-9')
-  const changed = t.values.get(RECORDS_KEY)
+  await t.wallet.setRate('city_ride', 8000)
+  const changed = t.saved.get(RECORDS_KEY)
 
   for (let reload = 0; reload < 3; reload++) {
     const app = t.open()
     await app.dispatch.listBookings()
     await app.dispatch.listTrips()
-    assert.equal(t.values.get(RECORDS_KEY), changed)
+    assert.equal(t.saved.get(RECORDS_KEY), changed)
   }
   await t.reset()
   await t.open().dispatch.listBookings()
-  const restored = (JSON.parse(t.values.get(RECORDS_KEY)!) as { data: Data }).data
+  const restored = (JSON.parse(t.saved.get(RECORDS_KEY)!) as { data: Data }).data
   assert.deepEqual(restored, seedRecords(NOW))
   assert.deepEqual([restored.drivers.length, restored.vehicles.length, restored.bookings.length, restored.trips.length], [30, 9, 10, 6])
   assert.equal(restored.bookings.filter((b) => b.id === MOCK_CONFIRMED_BOOKING_ID).length, 1)

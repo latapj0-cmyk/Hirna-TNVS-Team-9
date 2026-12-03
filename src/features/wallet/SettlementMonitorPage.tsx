@@ -11,12 +11,15 @@ import { route } from '../dispatch/labels.ts'
 import { useSelection } from '../dispatch/useSelection.ts'
 import { Details, LinkButton, LoadState } from '../records/shared.tsx'
 import { WalletHeader } from './parts.tsx'
+import { formatShare } from './rules.ts'
 import type { CompletedTripSettlement } from './types.ts'
 
 const COLUMNS = ['Completed', 'Driver', 'Method', 'Quoted fare', 'Settlement', 'Information']
 
 const method = (value: CompletedTripSettlement['payment_method']): string | null =>
   value === null ? null : value === 'gcash' ? 'GCash' : humanize(value)
+
+const SETTLEMENT: Record<CompletedTripSettlement['settlement'], string> = { not_settled: 'Not settled', awaiting_fare: 'Awaiting verified fare' }
 
 function paymentRecord({ payment_record, payment_method }: CompletedTripSettlement): string {
   if (payment_record === 'unknown') return 'Unknown: no booking is linked to this trip.'
@@ -32,7 +35,7 @@ export function SettlementMonitorPage() {
   const counts = [
     ['Completed trips', data?.length, 'The ride has ended'],
     ['Financially settled', 'None', 'Settlement is not implemented'],
-    ['Not settled', data?.length, 'No wallet or ledger entry'],
+    ['Not settled', data?.length, 'No settlement exists for any trip'],
     ['Missing booking link', data?.filter((trip) => trip.missing.includes('Booking link')).length, 'Method and fare unknown'],
   ] as const
 
@@ -68,7 +71,7 @@ export function SettlementMonitorPage() {
                       trip.driver_name,
                       method(trip.payment_method) ?? 'Not recorded',
                       trip.quoted_fare === null ? 'Not recorded' : formatPhp(trip.quoted_fare),
-                      'Not settled',
+                      SETTLEMENT[trip.settlement],
                       trip.missing.includes('Booking link') ? 'No booking link' : 'Booking linked',
                     ],
                   }))}
@@ -94,15 +97,17 @@ function SettlementSummary({ trip, onClear }: { trip: CompletedTripSettlement; o
     >
       <div className="mb-3 flex flex-wrap gap-2">
         <StatusBadge tone="neutral" label="Trip completed" />
-        <StatusBadge tone="warn" label="Not settled" />
+        <StatusBadge tone="warn" label={SETTLEMENT[trip.settlement]} />
       </div>
       <Details items={[
         ['Driver', `${trip.driver_code} · ${trip.driver_name}`],
         ['Plate', trip.plate_number],
         ['Completed', trip.completed_at ? formatDateTime(trip.completed_at) : null],
+        ['Service', trip.service_type && humanize(trip.service_type)],
         ['Payment method', method(trip.payment_method)],
         ['Quoted fare (not collected or settled)', trip.quoted_fare === null ? null : formatPhp(trip.quoted_fare)],
-        ['Final fare', 'Not determined'],
+        ['Final fare', trip.settlement === 'awaiting_fare' ? 'Awaiting a meter reading verified by a second person' : 'Not determined'],
+        ['Driver share rate saved at assignment', trip.driver_share_bps === null ? 'Not recorded. It is not filled in for older trips.' : formatShare(trip.driver_share_bps)],
         ['Payment record', paymentRecord(trip)],
         ['Settlement', 'Not settled. Settlement is not implemented.'],
         ['Missing for this trip', trip.missing.length > 0 ? trip.missing.join(', ') : 'No booking details are missing'],

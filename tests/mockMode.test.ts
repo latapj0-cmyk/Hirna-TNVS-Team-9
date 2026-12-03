@@ -7,6 +7,7 @@ import { resolveAppMode, supabaseDefines } from '../src/app/backend/appMode.ts'
 import { createMockBackend, DEMO_ACCOUNTS } from '../src/app/backend/mock/mockBackend.ts'
 import { seedRecords } from '../src/app/backend/mock/seed.ts'
 import { isOpenTrip } from '../src/app/backend/mock/storage.ts'
+import { memory } from './support/records.ts'
 import { QUEUES } from '../src/features/dashboard/queues.ts'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -72,18 +73,9 @@ test('neither app startup nor the mock backend statically reaches Supabase', () 
   assert.ok(staticGraph('src/app/backend/supabaseBackend.ts').packages.has('@supabase/supabase-js'))
 })
 
-function memoryStore() {
-  const values = new Map<string, string>()
-  return {
-    getItem: (key: string) => values.get(key) ?? null,
-    setItem: (key: string, value: string) => { values.set(key, value) },
-    removeItem: (key: string) => { values.delete(key) },
-  }
-}
-
 test('demo sign-in covers the four roles, restores and signs out', async () => {
-  const store = memoryStore()
-  const { auth } = createMockBackend(store)
+  const { store, documents } = memory()
+  const { auth } = createMockBackend(store, documents)
   assert.deepEqual(DEMO_ACCOUNTS.map((a) => a.role), ['administrator', 'operational_dispatcher', 'store_keeper', 'fleet_auditor'])
   assert.equal(await auth.signIn('someone@example.com', 'x'), 'Unknown demo account.')
 
@@ -96,7 +88,7 @@ test('demo sign-in covers the four roles, restores and signs out', async () => {
   }
   // A new instance, as after a reload, restores the last session.
   let restored: string | null = null
-  createMockBackend(store).auth.subscribe((id) => { restored = id })
+  createMockBackend(store, documents).auth.subscribe((id) => { restored = id })
   await Promise.resolve()
   assert.equal(restored, DEMO_ACCOUNTS[3].email)
 
@@ -106,7 +98,8 @@ test('demo sign-in covers the four roles, restores and signs out', async () => {
 })
 
 test('demo queues are populated, fictional and agree with their counts', async () => {
-  const { auth, data } = createMockBackend(memoryStore())
+  const { store, documents } = memory()
+  const { auth, data } = createMockBackend(store, documents)
   await auth.signIn(DEMO_ACCOUNTS[0].email, '')
   for (const queue of QUEUES) {
     const table = await data.queues[queue.key]()

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createMockBackend, DEMO_SESSION_KEY } from '../src/app/backend/mock/mockBackend.ts'
-import { BACKUP_KEY, isOpenTrip, RECORDS_KEY } from '../src/app/backend/mock/storage.ts'
+import { isOpenTrip, RECORDS_KEY } from '../src/app/backend/mock/storage.ts'
 import { modulesFor } from '../src/app/modules.ts'
 import { driverEligibility, licenseKey } from '../src/features/drivers/rules.ts'
 import type { DriverInput } from '../src/features/drivers/types.ts'
@@ -15,41 +15,41 @@ const doc = (document_type: DocumentType, valid_until = '2027-12-31', is_verifie
   ({ document_type, document_number: 'X', issued_at: null, valid_until, is_verified })
 const REQUIRED = [doc('ltfrb_driver_accreditation'), doc('nbi_clearance'), doc('drug_test')]
 const qualified = { status: 'qualified' as const, license_valid_until: '2027-12-31' }
-const trips = (values: Map<string, string>) => (JSON.parse(values.get(RECORDS_KEY)!) as { data: { trips: unknown[] } }).data.trips
+const trips = (saved: Map<string, string>) => (JSON.parse(saved.get(RECORDS_KEY)!) as { data: { trips: unknown[] } }).data.trips
 
 test('a driver with only past trips cannot be deleted, and their trips and identifiers are kept', async () => {
-  const { drivers, vehicles, values } = setup()
+  const { drivers, vehicles, saved } = setup()
   const view = (await drivers.get('demo-driver-6'))!
   assert.deepEqual([view.hasTripHistory, view.onActiveTrip], [true, false])
-  const before = trips(values)
+  const before = trips(saved)
   await assert.rejects(drivers.remove('demo-driver-6'), refuses('blocked'))
   await assert.rejects(drivers.update('demo-driver-6', { ...view.full!, driver_code: 'DEMO-D999' }), refuses('invalid', 'driver_code'))
   // Inactive is the way to retire the driver.
   await drivers.update('demo-driver-6', { ...view.full!, status: 'inactive' })
   assert.equal((await drivers.get('demo-driver-6'))?.status, 'inactive')
-  assert.deepEqual(trips(values), before)
+  assert.deepEqual(trips(saved), before)
   // A vehicle with past trips is kept for the same reason.
   await assert.rejects(vehicles.remove('demo-vehicle-1'), refuses('blocked'))
   await assert.rejects(vehicles.remove('demo-vehicle-2'), refuses('blocked'))
 })
 
 test('a driver on an active trip cannot be deleted', async () => {
-  const { drivers, values } = setup()
+  const { drivers, saved } = setup()
   await drivers.list()
-  const before = values.get(RECORDS_KEY)
+  const before = saved.get(RECORDS_KEY)
   await assert.rejects(drivers.remove('demo-driver-3'), refuses('blocked'))
-  assert.equal(values.get(RECORDS_KEY), before)
+  assert.equal(saved.get(RECORDS_KEY), before)
 })
 
 test('closed trips do not count as open assignments', async () => {
-  const { drivers, vehicles, store } = setup()
+  const { drivers, vehicles, saved } = setup()
   assert.equal((await vehicles.get('demo-vehicle-1'))?.onActiveTrip, false)
   assert.equal((await vehicles.get('demo-vehicle-1'))?.availability, 'dispatch_ready')
-  const records = JSON.parse(store.getItem(RECORDS_KEY)!) as { data: { trips: { status: string }[] } }
+  const records = JSON.parse(saved.get(RECORDS_KEY)!) as { data: { trips: { status: string }[] } }
   assert.equal(records.data.trips.filter((t) => isOpenTrip(t as { status: 'completed' })).length, 3)
   assert.equal((await drivers.get('demo-driver-1'))?.onActiveTrip, false)
   records.data.trips[0].status = 'teleported'
-  store.setItem(RECORDS_KEY, JSON.stringify(records))
+  saved.set(RECORDS_KEY, JSON.stringify(records))
   await assert.rejects(drivers.list(), refuses('corrupt'))
 })
 
@@ -91,14 +91,14 @@ const DISQUALIFYING: [string, Partial<DriverInput>][] = [
 ]
 for (const [name, change] of DISQUALIFYING) {
   test(`${name} a driver on a trip flags a review and leaves the trip alone`, async () => {
-    const { drivers, values } = setup()
+    const { drivers, saved } = setup()
     const view = (await drivers.get('demo-driver-3'))!
     assert.deepEqual([view.eligibility, view.needsReview], ['met', false])
-    const before = trips(values)
+    const before = trips(saved)
     await drivers.update('demo-driver-3', { ...view.full!, ...change })
     const after = (await drivers.get('demo-driver-3'))!
     assert.deepEqual([after.eligibility, after.needsReview, after.onActiveTrip], ['not_met', true, true])
-    assert.deepEqual(trips(values), before)
+    assert.deepEqual(trips(saved), before)
     // The same condition without a trip is simply ineligible.
     await drivers.update('demo-driver-6', { ...(await drivers.get('demo-driver-6'))!.full!, ...change })
     assert.equal((await drivers.get('demo-driver-6'))?.needsReview, false)
@@ -107,9 +107,9 @@ for (const [name, change] of DISQUALIFYING) {
 
 /** Every write the repositories offer, refused and without effect. */
 async function refusesAllWrites(role: Team9Role) {
-  const { drivers, vehicles, reset, session, values } = setup()
+  const { drivers, vehicles, reset, session, saved } = setup()
   await drivers.list()
-  const before = [...values.entries()]
+  const before = [...saved.entries()]
   session.role = role
   const service = { service_type: 'x', service_category: 'repair' as const, performed_on: TODAY, odometer_km: 1, next_service_due_km: null, evidence: 'x', notes: null }
   for (const attempt of [
@@ -117,13 +117,13 @@ async function refusesAllWrites(role: Team9Role) {
     () => vehicles.create(vehicleInput()), () => vehicles.update('demo-vehicle-7', vehicleInput()),
     () => vehicles.addMaintenance('demo-vehicle-7', service), () => vehicles.remove('demo-vehicle-9'), () => reset(),
   ]) await assert.rejects(attempt(), refuses('forbidden'))
-  assert.deepEqual([...values.entries()], before)
+  assert.deepEqual([...saved.entries()], before)
 }
 
 function signedIn(role: Team9Role) {
-  const { store, values } = memory()
+  const { store, values, documents } = memory()
   values.set(DEMO_SESSION_KEY, { administrator: 'admin', operational_dispatcher: 'dispatcher', store_keeper: 'storekeeper', fleet_auditor: 'auditor' }[role] + '@demo.invalid')
-  return createMockBackend(store)
+  return createMockBackend(store, documents)
 }
 
 test('Dispatcher: reads operational records, including mobile numbers, and changes nothing', async () => {
@@ -208,10 +208,10 @@ test('a grounded vehicle stays grounded for every role and through other edits',
 
 test('only the administrator can reset, even when the stored data is damaged', async () => {
   for (const role of ['operational_dispatcher', 'store_keeper', 'fleet_auditor'] as const) {
-    const { reset, session, values } = setup(role)
-    values.set(RECORDS_KEY, '{broken')
+    const { reset, session, saved } = setup(role)
+    saved.set(RECORDS_KEY, '{broken')
     session.role = role
     await assert.rejects(reset(), refuses('forbidden'))
-    assert.deepEqual([values.get(RECORDS_KEY), values.get(BACKUP_KEY)], ['{broken', undefined])
+    assert.deepEqual([...saved], [[RECORDS_KEY, '{broken']])
   }
 })

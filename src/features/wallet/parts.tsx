@@ -1,9 +1,9 @@
-// Frame shared by the two wallet screens: header, views and the note about what they do not show.
+// Frame shared by the wallet screens: header, views and the note about what they do not show.
 import { PageHeader } from '../../components/ui/PageHeader.tsx'
 import { StatusBadge } from '../../components/ui/StatusBadge.tsx'
 import { Tabs } from '../../components/ui/Tabs.tsx'
 
-const VIEWS = [{ to: '/wallet', label: 'Wallet overview' }, { to: '/wallet/settlements', label: 'Settlement monitor' }]
+const VIEWS = [{ to: '/wallet', label: 'Wallet overview' }, { to: '/wallet/settlements', label: 'Settlement monitor' }, { to: '/wallet/rates', label: 'Share rates' }]
 
 export function WalletHeader({ view, title, description }: { view: string; title: string; description: string }) {
   return (
@@ -16,11 +16,11 @@ export function WalletHeader({ view, title, description }: { view: string; title
           { label: 'Driver Wallet & Earnings', to: view === '/wallet' ? undefined : '/wallet' },
           ...(view === '/wallet' ? [] : [{ label: title }]),
         ]}
-        action={<StatusBadge tone="warn" label="Read-only prototype" />}
+        action={<StatusBadge tone="warn" label="Fictional demo balances" />}
       />
       <Tabs label="Wallet views" tabs={VIEWS.map((tab) => ({ ...tab, active: tab.to === view }))} />
       <p className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-        <strong>Completed does not mean settled.</strong> Settlement is not implemented in this demo. Nothing here shows that money was collected, or that any driver was paid or credited.
+        <strong>Completed does not mean settled.</strong> Settlement is not implemented in this demo. Balances are fictional starting amounts: no money was collected, earned, credited for a trip or paid out.
       </p>
     </>
   )

@@ -43,7 +43,7 @@ export function DriverProfilePage() {
         breadcrumbs={[{ label: 'Dashboard', to: '/dashboard' }, { label: 'Driver Information', to: '/drivers' }, { label: data.driver_code }]}
         action={full && (
           <div className="flex flex-wrap items-center gap-2">
-            <Button variant="secondary" className="!text-rose-700" disabled={data.hasTripHistory} onClick={() => { setFailure(null); setAsking(true) }}>Delete</Button>
+            <Button variant="secondary" className="!text-rose-700" disabled={data.hasTripHistory || data.hasFinancialRecords} onClick={() => { setFailure(null); setAsking(true) }}>Delete</Button>
             <LinkButton to={`/drivers/${id}/edit`}>Edit driver</LinkButton>
           </div>
         )}
@@ -53,7 +53,7 @@ export function DriverProfilePage() {
         <StatusBadge tone={OUTCOME_TONES[data.eligibility]} label={ELIGIBILITY_LABELS[data.eligibility]} />
         {data.onActiveTrip && <StatusBadge tone="warn" label="On an open trip" />}
         {data.needsReview && <StatusBadge tone="bad" label="Needs administrative review" />}
-        {full && data.hasTripHistory && <span className="text-xs text-slate-500">A driver with trip records cannot be deleted. Set the status to Inactive instead.</span>}
+        {full && (data.hasTripHistory || data.hasFinancialRecords) && <span className="text-xs text-slate-500">A driver with trip records, wallet history or a wallet balance cannot be deleted. Set the status to Inactive instead.</span>}
       </div>
       {data.needsReview && (
         <div role="alert" className="mb-4 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900">
@@ -93,7 +93,7 @@ export function DriverProfilePage() {
 
       {asking && (
         <ConfirmDialog title={`Delete ${data.driver_code}?`} confirmLabel="Delete driver" onCancel={() => setAsking(false)} onConfirm={remove}>
-          <p>This removes the demo record for {fullName(data)} and its documents. Only a demo data reset brings it back.</p>
+          <p>This removes the demo record for {fullName(data)}, its documents and its empty wallet. Only a demo data reset brings it back.</p>
         </ConfirmDialog>
       )}
     </>

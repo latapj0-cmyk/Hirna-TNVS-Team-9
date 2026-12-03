@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { seedRecords } from '../src/app/backend/mock/seed.ts'
-import { RECORDS_KEY } from '../src/app/backend/mock/storage.ts'
+import { RECORDS_KEY, SCHEMA_VERSION } from '../src/app/backend/mock/storage.ts'
 import type { AdvanceStatus } from '../src/features/dispatch/types.ts'
 import { NOW, refuses, setup } from './support/records.ts'
 
@@ -11,13 +11,13 @@ type Data = ReturnType<typeof seedRecords>
 async function dispatchSetup() {
   const context = setup()
   await context.dispatch.listBookings() // writes the seed
-  const stored = (): Data => (JSON.parse(context.values.get(RECORDS_KEY)!) as { data: Data }).data
+  const stored = (): Data => (JSON.parse(context.saved.get(RECORDS_KEY)!) as { data: Data }).data
   const change = (edit: (data: Data) => void) => {
     const data = stored()
     edit(data)
-    context.values.set(RECORDS_KEY, JSON.stringify({ schemaVersion: 2, data }))
+    context.saved.set(RECORDS_KEY, JSON.stringify({ schemaVersion: SCHEMA_VERSION, data }))
   }
-  const raw = () => context.values.get(RECORDS_KEY)
+  const raw = () => context.saved.get(RECORDS_KEY)
   const booking = (n: number) => stored().bookings.find((b) => b.id === `demo-booking-${n}`)!
   const trip = (id: string) => stored().trips.find((t) => t.id === id)!
   const vehicle = (n: number) => stored().vehicles.find((v) => v.id === `demo-vehicle-${n}`)!
@@ -348,7 +348,7 @@ test('storage failures and damaged data leave everything as it was', async () =>
   t.fail.read = true
   for (const [name, run] of [...actions, ['listTrips', () => t.dispatch.listTrips()] as const]) await assert.rejects(run(), refuses('storage'), name)
   t.fail.read = false
-  t.values.set(RECORDS_KEY, '{broken')
+  t.saved.set(RECORDS_KEY, '{broken')
   for (const [name, run] of actions) await assert.rejects(run(), refuses('corrupt'), name)
   assert.equal(t.raw(), '{broken')
 })

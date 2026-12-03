@@ -1,5 +1,5 @@
-// Records of the mock dispatch prototype. They carry no passenger name, contact detail or reference, and
-// no fare share or settlement: dispatch does not need them, so they are never stored.
+// Records of the mock dispatch prototype. They carry no passenger name, contact detail or reference. The
+// driver's share rate is saved with a trip for the wallet; no dispatch view returns it.
 import type { Outcome } from '../../lib/compliance.ts'
 import type { Tables } from '../../types/domain.ts'
 import type { Driver } from '../drivers/types.ts'
@@ -22,7 +22,13 @@ export type Booking = Pick<Tables<'bookings'>,
  */
 export type Trip = Pick<Tables<'trips'>,
   'id' | 'driver_id' | 'vehicle_id' | 'status' | 'assigned_at' | 'started_at' | 'completed_at' | 'start_odometer_km' | 'end_odometer_km'
-> & { booking_id: string | null; pickup_label: string; dropoff_label: string }
+> & {
+  booking_id: string | null
+  pickup_label: string
+  dropoff_label: string
+  /** The driver's share in basis points, saved once at assignment. Null on trips saved before version 3; never filled in later. */
+  driver_share_bps: number | null
+}
 
 /** Append-only. `from_status` is null for the assignment itself. */
 export type TripEvent = Pick<Tables<'trip_status_events'>, 'id' | 'trip_id' | 'from_status' | 'to_status' | 'note' | 'created_at'> & {

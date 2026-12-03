@@ -1,70 +1,125 @@
-import { useRef } from 'react'
 import { useBackend } from '../../app/backend/backendContext.ts'
 import { moduleByKey } from '../../app/modules.ts'
 import { Card } from '../../components/ui/Card.tsx'
+import { DataTable } from '../../components/ui/DataTable.tsx'
 import { EmptyState } from '../../components/ui/StateViews.tsx'
 import { useAsync } from '../../hooks/useAsync.ts'
-import { MasterDetail } from '../dispatch/components.tsx'
-import { LinkButton, LoadState } from '../records/shared.tsx'
+import { formatDate, formatDateTime } from '../../utils/datetime.ts'
+import { humanize } from '../../utils/format.ts'
+import { MasterDetail, TableSection } from '../dispatch/components.tsx'
+import { useSelection } from '../dispatch/useSelection.ts'
+import { Details, LinkButton, LoadState } from '../records/shared.tsx'
 import { WalletHeader } from './parts.tsx'
+import { formatCentavos, WALLET_KIND_LABELS } from './rules.ts'
+import type { WalletOverview, WalletView } from './types.ts'
 
-const BALANCES = [
-  ['Earned Payout Balance', 'Would hold money owed to a driver from settled trips paid by GCash, card or Maya. Not implemented.'],
-  ['Prepaid Load Balance', 'Would hold load a driver keeps with the platform. Commission on cash trips would be taken from it at settlement. Not implemented.'],
-] as const
+const WALLET_COLUMNS = ['Code', 'Driver', 'Driver status', 'Earned payout', 'Prepaid load']
+const LEDGER_COLUMNS = ['Driver', 'Recorded', 'Balance', 'Entry', 'Amount', 'Balance after']
 
 export function WalletPage() {
   const repository = useBackend().records?.wallet
-  const { data, error, loading, reload } = useAsync('wallet-overview', () => repository!.listCompletedTrips())
-  const panel = useRef<HTMLDivElement>(null)
+  const { data, error, loading, reload } = useAsync('wallet-overview', () => repository!.getOverview())
+  const { selectedId, select, clear, inspector } = useSelection()
+  const selected = data?.wallets.find((wallet) => wallet.driver_id === selectedId)
 
   return (
     <>
-      <WalletHeader view="/wallet" title="Driver Wallet & Earnings" description="Planned driver wallet balances, earnings and settlements. None is implemented." />
+      <WalletHeader view="/wallet" title="Driver Wallet & Earnings" description="Fictional wallet balances and ledger entries per driver." />
       <LoadState loading={loading} error={error} hasData={!!data} onRetry={reload} />
 
       {data && !error && (
         <MasterDetail
-          inspector={panel}
-          detail={(
-            <div className="space-y-4">
-              <Card title="Completed trips">
-                <p className="text-sm text-slate-700">
-                  {data.length === 0 ? 'No trips have been completed.' : `${data.length} completed, none settled.`}
-                </p>
-                <div className="mt-3"><LinkButton to="/wallet/settlements">Open settlement monitor</LinkButton></div>
-              </Card>
-              <Card title="Not available yet" description="No action on this screen changes money">
-                <ul className="list-disc space-y-1 pl-5 text-sm text-slate-600">
-                  {moduleByKey('wallet')?.notBuilt?.map((item) => <li key={item}>{item}</li>)}
-                </ul>
-                <p className="mt-3 text-xs text-slate-500">
-                  Payouts and ledger posting depend on Team 5, which is not connected. Share rates, top-ups, refunds and payout approval are undecided.
-                </p>
-              </Card>
-            </div>
-          )}
+          inspector={inspector}
+          detail={selected ? <WalletDetail wallet={selected} ledger={data.ledger} onClear={clear} /> : <AboutBalances setup={data.setup} />}
         >
-          <Card title="Wallet balances" description="Two separate balances planned per driver">
-            <dl className="grid gap-3 sm:grid-cols-2">
-              {BALANCES.map(([name, meaning]) => (
-                <div key={name} className="rounded-lg border border-dashed border-slate-300 p-3">
-                  <dt className="text-sm font-semibold text-slate-800">{name}</dt>
-                  <dd className="mt-1 text-sm text-slate-500">No balance on record</dd>
-                  <dd className="mt-2 text-xs text-slate-500">{meaning}</dd>
-                </div>
-              ))}
-            </dl>
-            <EmptyState message="No driver wallets exist in this demo. A missing balance is not a balance of zero." />
+          <TableSection title="Driver wallets" description="Earned payout and prepaid load are separate balances and are never combined. All amounts are fictional.">
+            {data.wallets.length === 0 ? <EmptyState message="No drivers are recorded yet." /> : (
+              <DataTable
+                caption="Driver wallets" columns={WALLET_COLUMNS} total={data.wallets.length}
+                rows={data.wallets.map((wallet) => ({
+                  id: wallet.driver_id,
+                  cells: [
+                    wallet.driver_code, wallet.driver_name, humanize(wallet.driver_status),
+                    formatCentavos(wallet.earned_payout_centavos), formatCentavos(wallet.prepaid_load_centavos),
+                  ],
+                }))}
+                filters={['Driver status', 'Prepaid load']} selectedId={selectedId} onSelect={(row) => select(row.id)}
+              />
+            )}
+          </TableSection>
+          <Card title="Trip earnings">
+            <EmptyState message="No trip has been settled, so there are no trip earnings. Opening balances are not earnings." />
           </Card>
-          <Card title="Driver earnings">
-            <EmptyState message="No earnings are recorded. Driver shares and platform fees are not calculated." />
-          </Card>
-          <Card title="Wallet transaction history">
-            <EmptyState message="No wallet transactions exist. Nothing has been credited, debited or paid out." />
-          </Card>
+          <TableSection title="Wallet ledger" description="Entries are only ever added, never changed or removed.">
+            {data.ledger.length === 0 ? <EmptyState message="No wallet entries exist." /> : (
+              <DataTable
+                caption="Wallet ledger" columns={LEDGER_COLUMNS} total={data.ledger.length}
+                rows={data.ledger.map((entry) => ({
+                  id: entry.id,
+                  cells: [
+                    entry.driver_code, formatDateTime(entry.created_at), entry.wallet_kind === 'earned_payout' ? 'Earned payout' : 'Prepaid load',
+                    'Fictional opening balance', `+${formatCentavos(entry.amount_centavos)}`, formatCentavos(entry.balance_after_centavos),
+                  ],
+                }))}
+                filters={['Balance']}
+                renderCell={(column, value) => (column === 'Recorded' || column === 'Entry' ? value : <span className="whitespace-nowrap">{value}</span>)}
+              />
+            )}
+          </TableSection>
         </MasterDetail>
       )}
     </>
+  )
+}
+
+function WalletDetail({ wallet, ledger, onClear }: { wallet: WalletView; ledger: WalletOverview['ledger']; onClear: () => void }) {
+  const entries = ledger.filter((entry) => entry.driver_id === wallet.driver_id)
+  return (
+    <Card
+      title="Selected wallet" description={`${wallet.driver_code} · ${wallet.driver_name}`}
+      action={<button type="button" onClick={onClear} className="rounded text-xs font-medium text-blue-700 hover:underline">Clear selection</button>}
+    >
+      <Details items={[
+        [WALLET_KIND_LABELS.earned_payout, formatCentavos(wallet.earned_payout_centavos)],
+        [WALLET_KIND_LABELS.prepaid_load, formatCentavos(wallet.prepaid_load_centavos)],
+        ['Earned from settled trips', 'None. No trip is settled.'],
+        ['Driver status', humanize(wallet.driver_status)],
+      ]} />
+      <h3 className="mt-4 mb-2 border-t border-slate-200 pt-3 text-xs font-semibold text-slate-500">Ledger entries</h3>
+      {entries.length === 0 ? <p className="text-sm text-slate-500">No entries. This wallet started at zero.</p> : (
+        <ul className="space-y-2 text-sm text-slate-700">
+          {entries.map((entry) => (
+            <li key={entry.id}>
+              <span className="font-medium">+{formatCentavos(entry.amount_centavos)}</span> to {WALLET_KIND_LABELS[entry.wallet_kind]}
+              <span className="block text-xs text-slate-500">{entry.description} {formatDateTime(entry.created_at)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="mt-4"><LinkButton to={`/drivers/${wallet.driver_id}`}>Open driver</LinkButton></div>
+    </Card>
+  )
+}
+
+function AboutBalances({ setup }: { setup: WalletOverview['setup'] }) {
+  return (
+    <div className="space-y-4">
+      <Card title="Opening balances" description="Fictional starting amounts, not trip earnings">
+        <Details items={[
+          ['Created', formatDateTime(setup.created_at)],
+          ['Reason', setup.source === 'seed' ? 'New demo data' : 'Upgrade of earlier demo data'],
+          ['Eligibility checked as of', formatDate(setup.eligibility_reference_date)],
+        ]} />
+        <p className="mt-3 text-sm text-slate-600">
+          Only starting demo drivers who were eligible for dispatch on that date received one. Every other driver starts at zero. This is never recalculated.
+        </p>
+      </Card>
+      <Card title="Not available yet">
+        <ul className="list-disc space-y-1 pl-5 text-sm text-slate-600">
+          {moduleByKey('wallet')?.notBuilt?.map((item) => <li key={item}>{item}</li>)}
+        </ul>
+        <p className="mt-3 text-xs text-slate-500">Nothing is sent to Team 5 or Team 10. Neither is connected.</p>
+      </Card>
+    </div>
   )
 }

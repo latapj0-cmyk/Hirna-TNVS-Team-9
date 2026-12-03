@@ -1,6 +1,6 @@
-// FICTIONAL starting records for drivers, vehicles, bookings and trips. No record describes a real
-// person or vehicle; fares and service figures are samples, not tariffs or policy. Dates are relative to
-// the day of seeding.
+// FICTIONAL starting records for drivers, vehicles, bookings, trips and wallets. No record describes a real
+// person or vehicle; fares, service figures and opening balances are samples, not tariffs or policy. Dates
+// are relative to the day of seeding.
 import type { Booking, Trip, TripEvent } from '../../../features/dispatch/types.ts'
 import type { Driver } from '../../../features/drivers/types.ts'
 import type { Vehicle } from '../../../features/fleet/types.ts'
@@ -8,12 +8,71 @@ import { VEHICLE_DOCUMENT_TYPES } from '../../../features/fleet/rules.ts'
 import type { DocumentRecord } from '../../../lib/compliance.ts'
 import type { BookingStatus, DocumentType, DriverStatus, PaymentMethod, ServiceType, TripStatus, VehicleStatus } from '../../../types/database.ts'
 import { addDays, manilaDate, manilaDayStartIso } from '../../../utils/datetime.ts'
-import { MOCK_CONFIRMED_BOOKING_ID, type DemoRecords } from './storage.ts'
+import { driverEligibility } from '../../../features/drivers/rules.ts'
+import { currentShareRule, DEFAULT_SHARE_BPS, SERVICE_TYPES, WALLET_KINDS } from '../../../features/wallet/rules.ts'
+import type { DriverWallet, FareSplitRule, WalletSetup, WalletTransaction } from '../../../features/wallet/types.ts'
 
+/** The one digital booking with a MOCK payment confirmation: seed data only, no payment exists. */
+export const MOCK_CONFIRMED_BOOKING_ID = 'demo-booking-10'
+
+/** Everything version 2 held. Its trips had no `driver_share_bps`. */
+export type Operations = { drivers: Driver[]; vehicles: Vehicle[]; bookings: Booking[]; trips: Trip[]; tripEvents: TripEvent[] }
+export type WalletRecords = { walletSetup: WalletSetup; fareSplitRules: FareSplitRule[]; driverWallets: DriverWallet[]; walletTransactions: WalletTransaction[] }
+export type DemoRecords = Operations & WalletRecords
+
+const OPENING_EARNED = 250_000
+const OPENING_LOAD = 80_000
+/** This driver starts with ₱20 of load, too little for the commission on most cash trips, for testing. */
+const LOW_LOAD_DRIVER_ID = 'demo-driver-6'
+const LOW_LOAD = 2_000
+const SEEDED_DRIVER = /^demo-driver-([1-9]|[12]\d|30)$/
 const range = (count: number): number[] => Array.from({ length: count }, (_, index) => index + 1)
 const pad = (n: number) => String(n).padStart(3, '0')
 
+export const emptyWallet = (driverId: string, at: string): DriverWallet =>
+  ({ driver_id: driverId, earned_payout_centavos: 0, prepaid_load_centavos: 0, currency: 'PHP', updated_at: at })
+
+/**
+ * The starting rates, and a wallet for every driver. Seeded demo drivers who are eligible for dispatch on
+ * the Manila date of `now` get FICTIONAL opening balances, recorded as ledger entries; every other driver
+ * starts at zero. Runs once, when records are first created or upgraded, and is never repeated.
+ */
+export function startWallets(drivers: readonly Driver[], now: Date, origin: Pick<WalletSetup, 'source' | 'from_version' | 'backup_key'>): WalletRecords {
+  const at = now.toISOString()
+  const reference = manilaDate(now)
+  const granted = drivers.filter((driver) => SEEDED_DRIVER.test(driver.id) && driverEligibility(driver, reference).result === 'met').map((driver) => driver.id)
+  const opening = (driverId: string, kind: WalletTransaction['wallet_kind']) =>
+    !granted.includes(driverId) ? 0 : kind === 'earned_payout' ? OPENING_EARNED : driverId === LOW_LOAD_DRIVER_ID ? LOW_LOAD : OPENING_LOAD
+  return {
+    walletSetup: { ...origin, created_at: at, eligibility_reference_date: reference, opening_balance_driver_ids: granted },
+    fareSplitRules: SERVICE_TYPES.map((service_type) => ({
+      id: `demo-rate-${service_type}`, service_type, driver_share_bps: DEFAULT_SHARE_BPS[service_type],
+      // New demo data has trips assigned earlier on its first day.
+      effective_from: origin.source === 'seed' ? manilaDayStartIso(reference) : at, effective_until: null, is_active: true, changed_by: 'demo_default',
+    })),
+    driverWallets: drivers.map(({ id }) => ({
+      ...emptyWallet(id, at), earned_payout_centavos: opening(id, 'earned_payout'), prepaid_load_centavos: opening(id, 'prepaid_load'),
+    })),
+    walletTransactions: granted.flatMap((driver_id) => WALLET_KINDS.map((wallet_kind) => ({
+      id: `opening-${driver_id}-${wallet_kind}`, driver_id, wallet_kind, transaction_type: 'opening_balance', direction: 'credit',
+      amount_centavos: opening(driver_id, wallet_kind), balance_after_centavos: opening(driver_id, wallet_kind),
+      trip_id: null, description: 'Fictional demo starting balance. Not trip earnings.', created_at: at,
+    }))),
+  }
+}
+
+/** New demo data. Open trips get the rate an assignment would save; closed ones have no booking and get none. */
 export function seedRecords(now: Date): DemoRecords {
+  const operations = seedOperations(now)
+  const wallets = startWallets(operations.drivers, now, { source: 'seed', from_version: null, backup_key: null })
+  const trips = operations.trips.map((trip) => {
+    const booking = operations.bookings.find((candidate) => candidate.id === trip.booking_id)
+    return booking ? { ...trip, driver_share_bps: currentShareRule(wallets.fareSplitRules, booking.service_type)?.driver_share_bps ?? null } : trip
+  })
+  return { ...operations, trips, ...wallets }
+}
+
+export function seedOperations(now: Date): Operations {
   const today = manilaDate(now)
   const date = (offset: number) => addDays(today, offset)
   const at = (offset: number, hour: number) => new Date(Date.parse(manilaDayStartIso(date(offset))) + hour * 3_600_000).toISOString()
@@ -87,7 +146,7 @@ export function seedRecords(now: Date): DemoRecords {
       driver_id: `demo-driver-${index + 3}`, vehicle_id: `demo-vehicle-${index + 4}`,
       pickup_label: bookings[index].pickup_label, dropoff_label: bookings[index].dropoff_label,
       started_at: status === 'driver_en_route' ? null : at(0, index + 0.3), completed_at: null,
-      start_odometer_km: odometers[index + 3], end_odometer_km: null,
+      start_odometer_km: odometers[index + 3], end_odometer_km: null, driver_share_bps: null,
     }
   })
 
@@ -97,7 +156,7 @@ export function seedRecords(now: Date): DemoRecords {
     id: `demo-past-trip-${index + 1}`, status, assigned_at: at(-10 - index, 8),
     driver_id: `demo-driver-${driver}`, vehicle_id: `demo-vehicle-${vehicle}`,
     pickup_label: `Demo past pickup ${index + 1}`, dropoff_label: `Demo past drop-off ${index + 1}`,
-    booking_id: null, started_at: null, completed_at: null, start_odometer_km: null, end_odometer_km: null,
+    booking_id: null, started_at: null, completed_at: null, start_odometer_km: null, end_odometer_km: null, driver_share_bps: null,
   }))
 
   return { drivers, vehicles, bookings, trips: [...open, ...past], tripEvents }

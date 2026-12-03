@@ -1,0 +1,195 @@
+// Fictional opening balances, share rates, the rate saved at assignment, and what wallets mean for driver records.
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { createRecords } from '../src/app/backend/mock/repositories.ts'
+import type { DemoRecords } from '../src/app/backend/mock/seed.ts'
+import { createRecordsStore, RECORDS_KEY } from '../src/app/backend/mock/storage.ts'
+import { formatShare, parseShare } from '../src/features/wallet/rules.ts'
+import type { ServiceType } from '../src/types/database.ts'
+import { driverInput, memory, NOW, refuses, setup, TODAY } from './support/records.ts'
+
+const stored = (saved: Map<string, string>) => (JSON.parse(saved.get(RECORDS_KEY)!) as { data: DemoRecords }).data
+
+test('new demo data gives eligible drivers the approved fictional balances, and driver 6 the low load', async () => {
+  const { wallet, drivers } = setup()
+  const { wallets, ledger, setup: origin } = await wallet.getOverview()
+  const eligible = (await drivers.list()).filter((driver) => driver.eligibility === 'met').map((driver) => driver.id)
+  assert.equal(eligible.length, 23)
+  assert.equal(wallets.length, 30)
+  for (const row of wallets) {
+    const expected = !eligible.includes(row.driver_id) ? [0, 0] : [250_000, row.driver_id === 'demo-driver-6' ? 2_000 : 80_000]
+    assert.deepEqual([row.earned_payout_centavos, row.prepaid_load_centavos], expected, row.driver_code)
+  }
+  // Qualified, but not eligible: expired licence, no drug test, unverified NBI clearance.
+  for (const n of [1, 8, 9]) {
+    const row = wallets.find((candidate) => candidate.driver_id === `demo-driver-${n}`)!
+    assert.deepEqual([row.driver_status, row.earned_payout_centavos], ['qualified', 0])
+  }
+  assert.deepEqual([origin.source, origin.eligibility_reference_date], ['seed', TODAY])
+  assert.equal(ledger.length, 46)
+  for (const entry of ledger) {
+    assert.deepEqual([entry.transaction_type, entry.direction], ['opening_balance', 'credit'])
+    assert.match(entry.description, /Fictional.*Not trip earnings/)
+  }
+})
+
+test('opening balances are not earnings: trips, the dashboard and the trend are unchanged by them', async () => {
+  const { wallet, saved } = setup()
+  for (const trip of await wallet.listCompletedTrips()) assert.equal(trip.settlement, 'not_settled')
+  assert.ok(stored(saved).walletTransactions.every((entry) => entry.trip_id === null))
+  assert.ok(!Object.keys(stored(saved)).some((key) => /settlement|payout|integration|outbox/i.test(key)))
+})
+
+test('the starting rates are 85% for TNVS services and 95% for Metered Taxi', async () => {
+  const rates = await setup().wallet.listRates()
+  assert.deepEqual(rates.map((rule) => [rule.service_type, rule.driver_share_bps, rule.is_active, rule.changed_by]), [
+    ['city_ride', 8500, true, 'demo_default'], ['airport_transfer', 8500, true, 'demo_default'], ['intercity', 8500, true, 'demo_default'],
+    ['parcel_delivery', 8500, true, 'demo_default'], ['metered_taxi', 9500, true, 'demo_default'],
+  ])
+})
+
+test('a rate change closes the current rule and keeps the whole history', async () => {
+  const { wallet } = setup()
+  await wallet.setRate('city_ride', 8000)
+  await wallet.setRate('city_ride', 8250) // within the same millisecond here
+  const history = (await wallet.listRates()).filter((rule) => rule.service_type === 'city_ride')
+  assert.deepEqual(history.map((rule) => [rule.driver_share_bps, rule.is_active, rule.changed_by]),
+    [[8250, true, 'administrator'], [8000, false, 'administrator'], [8500, false, 'demo_default']])
+  // Each rule ends exactly when the next begins, after having applied for some time.
+  for (const [index, rule] of history.entries()) {
+    assert.equal(rule.effective_until, index === 0 ? null : history[index - 1].effective_from)
+    if (rule.effective_until) assert.ok(rule.effective_until > rule.effective_from)
+  }
+  assert.equal((await wallet.listRates()).filter((rule) => rule.is_active).length, 5)
+})
+
+test('invalid or unchanged rates are refused and nothing is saved', async () => {
+  const { wallet, saved } = setup()
+  await wallet.listRates()
+  const before = [...saved]
+  for (const bps of [0, -1, 10_001, 8500.5, Number.NaN, Infinity, '8500' as unknown as number]) {
+    await assert.rejects(wallet.setRate('city_ride', bps), refuses('invalid', 'driver_share'), String(bps))
+  }
+  await assert.rejects(wallet.setRate('city_ride', 8500), refuses('invalid', 'driver_share'))
+  await assert.rejects(wallet.setRate('helicopter' as ServiceType, 8000), refuses('not_found'))
+  assert.deepEqual([...saved], before)
+})
+
+test('typed percentages become whole basis points', () => {
+  for (const [typed, bps] of [['85', 8500], [' 85.5 ', 8550], ['85.05', 8505], ['100', 10_000], ['0.01', 1], ['033', 3300]] as const) assert.equal(parseShare(typed), bps, typed)
+  for (const typed of ['', '0', '0.00', '100.01', '101', '-5', '85.555', '85%', '8e1', '85,5', '.5', 'abc', '1000']) assert.equal(parseShare(typed), null, typed)
+  assert.deepEqual([8500, 8505, 8550].map(formatShare), ['85%', '85.05%', '85.5%'])
+})
+
+test('a trip keeps the rate from its assignment, and later changes reach only later assignments', async () => {
+  const { wallet, dispatch, saved } = setup()
+  const share = (id: string) => stored(saved).trips.find((trip) => trip.id === id)!.driver_share_bps
+  const first = await dispatch.assign('demo-booking-4', 'demo-driver-2', 'demo-vehicle-1')
+  await wallet.setRate('city_ride', 8000)
+  await wallet.setRate('airport_transfer', 7000)
+  const second = await dispatch.assign('demo-booking-10', 'demo-driver-14', 'demo-vehicle-2')
+  assert.deepEqual([share(first), share(second)], [8500, 8000])
+  // Open trips of the starting data were assigned under the starting policy; past ones have no booking and no rate.
+  assert.deepEqual(['demo-trip-1', 'demo-trip-2', 'demo-trip-3', 'demo-past-trip-1'].map(share), [8500, 8500, 8500, null])
+  await dispatch.advance(first, 'driver_en_route')
+  await dispatch.close(first, 'cancelled', 'Sample')
+  assert.equal(share(first), 8500)
+})
+
+test('each service type gives its own rate, and none can be assigned without one', async () => {
+  for (const [service, bps] of [['city_ride', 8500], ['airport_transfer', 8500], ['intercity', 8500], ['parcel_delivery', 8500], ['metered_taxi', 9500]] as const) {
+    const { dispatch, saved } = setup()
+    await dispatch.listBookings()
+    const data = stored(saved)
+    data.bookings[3].service_type = service
+    saved.set(RECORDS_KEY, JSON.stringify({ schemaVersion: 3, data }))
+    const id = await dispatch.assign('demo-booking-4', 'demo-driver-2', 'demo-vehicle-1')
+    assert.equal(stored(saved).trips.find((trip) => trip.id === id)!.driver_share_bps, bps, service)
+  }
+  const { dispatch, saved } = setup()
+  await dispatch.listBookings()
+  const data = stored(saved)
+  data.bookings[3].service_type = 'unknown_service' as ServiceType
+  const text = JSON.stringify({ schemaVersion: 3, data })
+  saved.set(RECORDS_KEY, text)
+  await assert.rejects(dispatch.assign('demo-booking-4', 'demo-driver-2', 'demo-vehicle-1'), refuses('blocked', 'booking'))
+  assert.equal(saved.get(RECORDS_KEY), text)
+})
+
+test('dispatch roles never receive the rate, although their assignments save it', async () => {
+  const { dispatch, session, saved } = setup('operational_dispatcher')
+  const id = await dispatch.assign('demo-booking-4', 'demo-driver-2', 'demo-vehicle-1')
+  assert.equal(stored(saved).trips.find((trip) => trip.id === id)!.driver_share_bps, 8500)
+  for (const role of ['operational_dispatcher', 'fleet_auditor', 'administrator'] as const) {
+    session.role = role
+    const views = [await dispatch.listTrips(), await dispatch.getTrip(id), await dispatch.listBookings()]
+    assert.doesNotMatch(JSON.stringify(views), /share|bps|8500|wallet/i, role)
+  }
+})
+
+test('a new driver and an empty wallet are saved together, whatever the driver qualifies for', async () => {
+  const context = setup()
+  const eligible = (await context.drivers.get('demo-driver-2'))!.full!
+  const id = await context.drivers.create({ ...eligible, driver_code: 'NEW-1', lto_license_number: null })
+  assert.equal((await context.drivers.get(id))!.eligibility, 'met')
+  const wallet = (await context.wallet.getOverview()).wallets.find((row) => row.driver_id === id)!
+  assert.deepEqual([wallet.earned_payout_centavos, wallet.prepaid_load_centavos], [0, 0])
+  assert.ok(!stored(context.saved).walletTransactions.some((entry) => entry.driver_id === id))
+
+  const before = [...context.saved]
+  context.fail.write = true
+  await assert.rejects(context.drivers.create(driverInput({ driver_code: 'NEW-2' })), refuses('storage'))
+  context.fail.write = false
+  await assert.rejects(context.drivers.create(driverInput({ driver_code: 'NEW-1' })), refuses('invalid', 'driver_code'))
+  assert.deepEqual([...context.saved], before)
+})
+
+test('a driver with wallet history or a balance cannot be deleted, and Inactive keeps everything', async () => {
+  const { drivers, wallet, saved } = setup()
+  const view = (await drivers.get('demo-driver-30'))!
+  assert.deepEqual([view.hasTripHistory, view.hasFinancialRecords], [false, true])
+  const before = [...saved]
+  await assert.rejects(drivers.remove('demo-driver-30'), (error: unknown) => refuses('blocked')(error) && /wallet.*Inactive/.test((error as Error).message))
+  assert.deepEqual([...saved], before)
+
+  const overview = await wallet.getOverview()
+  await drivers.update('demo-driver-30', { ...view.full!, status: 'inactive' })
+  const after = await wallet.getOverview()
+  assert.deepEqual(after.ledger, overview.ledger)
+  const row = after.wallets.find((candidate) => candidate.driver_id === 'demo-driver-30')!
+  assert.deepEqual([row.driver_status, row.earned_payout_centavos, row.prepaid_load_centavos], ['inactive', 250_000, 80_000])
+  await assert.rejects(drivers.remove('demo-driver-30'), refuses('blocked')) // still kept once inactive
+})
+
+test('a driver without trips, entries or a balance can be deleted, and the empty wallet goes too', async () => {
+  const { drivers, saved } = setup()
+  const created = await drivers.create(driverInput())
+  for (const id of [created, 'demo-driver-12']) {
+    const view = (await drivers.get(id))!
+    assert.deepEqual([view.hasTripHistory, view.hasFinancialRecords], [false, false])
+    await drivers.remove(id)
+    assert.ok(!stored(saved).driverWallets.some((wallet) => wallet.driver_id === id))
+  }
+  // Empty wallet, but trip history: the existing rule still applies.
+  await assert.rejects(drivers.remove('demo-driver-1'), (error: unknown) => refuses('blocked')(error) && /trip history/.test((error as Error).message))
+})
+
+test('only the administrator is told that a driver has wallet records', async () => {
+  const { drivers, session } = setup()
+  assert.equal((await drivers.list()).filter((driver) => driver.hasFinancialRecords).length, 23)
+  for (const role of ['operational_dispatcher', 'fleet_auditor'] as const) {
+    session.role = role
+    for (const view of [...await drivers.list(), (await drivers.get('demo-driver-30'))!]) assert.ok(!('hasFinancialRecords' in view), role)
+  }
+})
+
+test('rates and times use the clock of the change', async () => {
+  const backing = memory()
+  let time = NOW
+  const { wallet } = createRecords(createRecordsStore(backing.documents, backing.store, () => time), () => 'administrator', () => time)
+  await wallet.listRates()
+  time = new Date('2026-12-05T01:00:00Z')
+  await wallet.setRate('intercity', 9000)
+  const [current, past] = (await wallet.listRates()).filter((rule) => rule.service_type === 'intercity')
+  assert.deepEqual([current.effective_from, past.effective_until], ['2026-12-05T01:00:00.000Z', '2026-12-05T01:00:00.000Z'])
+})

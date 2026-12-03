@@ -1,24 +1,22 @@
-// The only code that reads or writes demo records in browser storage. Everything is one versioned
-// document, so a save is all-or-nothing. Unreadable data is never overwritten without a reset.
+// The only code that reads or writes demo records. Everything is one versioned document, so a save is
+// all-or-nothing, and every change reads, checks and saves inside one database transaction, so two tabs
+// cannot overwrite each other. Unreadable data is never replaced without a reset.
 import { ACTIVE_TRIP_STATUSES } from '../../../features/dashboard/logic.ts'
 import { isOpenStatus, isUnassigned } from '../../../features/dispatch/rules.ts'
-import type { Booking, Trip, TripEvent } from '../../../features/dispatch/types.ts'
+import type { Booking, Trip } from '../../../features/dispatch/types.ts'
 import { DRIVER_STATUSES } from '../../../features/drivers/rules.ts'
-import type { Driver } from '../../../features/drivers/types.ts'
 import { plateKey, VEHICLE_STATUSES } from '../../../features/fleet/rules.ts'
-import type { Vehicle } from '../../../features/fleet/types.ts'
+import { isShareBps, isWhole, ledgerAgrees, SERVICE_TYPES, WALLET_KINDS } from '../../../features/wallet/rules.ts'
 import { RecordsError } from '../../../lib/records.ts'
 import type { TripStatus } from '../../../types/database.ts'
+import type { DocumentStore } from './documentStore.ts'
+import { MOCK_CONFIRMED_BOOKING_ID, seedOperations, seedRecords, startWallets, type DemoRecords, type Operations } from './seed.ts'
 
-export const RECORDS_KEY = 'hirna.demo.records'
-export const BACKUP_KEY = `${RECORDS_KEY}.backup`
-/** Version 1 data is copied here, unchanged, before it is migrated. */
-export const V1_BACKUP_KEY = `${RECORDS_KEY}.v1`
-export const SCHEMA_VERSION = 2
-/** The one digital booking with a MOCK payment confirmation: seed data only, no payment exists. */
-export const MOCK_CONFIRMED_BOOKING_ID = 'demo-booking-10'
-
-export type DemoRecords = { drivers: Driver[]; vehicles: Vehicle[]; bookings: Booking[]; trips: Trip[]; tripEvents: TripEvent[] }
+/** The current document and its backups, in IndexedDB. */
+export const RECORDS_KEY = 'records'
+/** Versions 1 and 2 were kept in localStorage under this key. It is only ever read, never changed or removed. */
+export const LEGACY_RECORDS_KEY = 'hirna.demo.records'
+export const SCHEMA_VERSION = 3
 
 const TRIP_STATUSES: readonly string[] = [...ACTIVE_TRIP_STATUSES, 'completed', 'cancelled', 'no_show'] satisfies TripStatus[]
 const BOOKING_STATUSES: readonly string[] = ['new', 'queued', 'assigned', 'cancelled', 'expired']
@@ -27,14 +25,17 @@ export const isOpenTrip = (trip: Pick<Trip, 'status'>): boolean => isOpenStatus(
 
 export type KeyValueStore = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
 
-/** `migrations[n]` upgrades data from version n to n + 1. */
-export type Migrations = Record<number, (data: unknown) => unknown>
-
 export type RecordsStore = {
-  read(): DemoRecords
-  write(records: DemoRecords): void
-  /** Replaces everything with the seed, keeping a copy of what was there. */
-  reset(): void
+  /** Creates or upgrades the records the first time; after that, reading never writes. */
+  read: () => Promise<DemoRecords>
+  /**
+   * The only way to change records. `change` gets the records as they are now and edits them in place; the
+   * result is checked and saved in the same transaction. It must be synchronous, and if it throws nothing is
+   * saved. Resolves after the commit.
+   */
+  update: <Result>(change: (records: DemoRecords) => Result) => Promise<Result>
+  /** Replaces everything with new demo data, after keeping a copy of what was there under a new key. */
+  reset: () => Promise<void>
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -44,20 +45,8 @@ const unique = (values: readonly unknown[]) => new Set(values).size === values.l
 const isTextOrNull = (value: unknown) => value === null || typeof value === 'string'
 const isKmOrNull = (value: unknown) => value === null || (typeof value === 'number' && Number.isFinite(value) && value >= 0)
 
-/**
- * Version 1 had no bookings or trip events. Existing trips keep every saved field and get empty ones:
- * no booking link, time, reading or event is made up for them. `startingBookings` must not belong to a trip.
- */
-function toVersion2(data: unknown, startingBookings: readonly Booking[]): unknown {
-  if (!isObject(data) || !Array.isArray(data.trips)) return data // left for validation to refuse
-  const trips = data.trips.map((trip) => isObject(trip)
-    ? { ...trip, booking_id: null, started_at: null, completed_at: null, start_odometer_km: null, end_odometer_km: null }
-    : trip)
-  return { ...data, trips, bookings: startingBookings, tripEvents: [] }
-}
-
 /** Structural and uniqueness checks, enough that the screens cannot crash or show duplicates. */
-export function isDemoRecords(value: unknown): value is DemoRecords {
+function isOperations(value: unknown): value is Operations {
   if (!isObject(value)) return false
   const { drivers, vehicles, bookings, trips, tripEvents } = value
   if (!Array.isArray(drivers) || !Array.isArray(vehicles) || !Array.isArray(bookings) || !Array.isArray(trips) || !Array.isArray(tripEvents)) return false
@@ -75,7 +64,7 @@ export function isDemoRecords(value: unknown): value is DemoRecords {
     && (e.from_status === null || TRIP_STATUSES.includes(String(e.from_status))) && isTextOrNull(e.note))
   if (!driverOk || !vehicleOk || !bookingOk || !tripOk || !eventOk) return false
 
-  const records = value as DemoRecords
+  const records = value as Operations
   const open = records.trips.filter(isOpenTrip)
   return unique(records.drivers.map((d) => d.id)) && unique(records.drivers.map((d) => d.driver_code.toUpperCase()))
     && unique(records.vehicles.map((v) => v.id)) && unique(records.vehicles.map((v) => v.vehicle_code.toUpperCase()))
@@ -89,83 +78,167 @@ export function isDemoRecords(value: unknown): value is DemoRecords {
     && unique(records.tripEvents.map((e) => e.id)) && records.tripEvents.every((e) => records.trips.some((t) => t.id === e.trip_id))
 }
 
-export function createRecordsStore(
-  store: KeyValueStore, seed: () => DemoRecords,
-  migrations: Migrations = {
-    1: (data) => {
-      const { bookings, trips } = seed()
-      // The six starting bookings that wait or are closed. The mock-confirmed one comes with fresh data only.
-      return toVersion2(data, bookings.filter((booking) => !booking.payment_confirmed_at && !trips.some((trip) => trip.booking_id === booking.id)))
-    },
-  },
-  version = SCHEMA_VERSION,
-): RecordsStore {
-  const load = (): string | null => {
-    try {
-      return store.getItem(RECORDS_KEY)
-    } catch {
-      throw new RecordsError('storage', 'This browser does not allow access to local storage.')
-    }
-  }
-  const write = (records: DemoRecords) => {
-    try {
-      store.setItem(RECORDS_KEY, JSON.stringify({ schemaVersion: version, data: records }))
-    } catch {
-      throw new RecordsError('storage', 'The change was not saved: browser storage is full or blocked.')
-    }
-  }
-  const damaged = () => new RecordsError('corrupt', 'The demo data saved in this browser is damaged. Reset the demo data to continue.')
+/** The operational checks, plus wallets, ledger, rates and the opening balances that were granted. */
+export function isDemoRecords(value: unknown): value is DemoRecords {
+  if (!isOperations(value)) return false
+  const { walletSetup: setup, fareSplitRules: rules, driverWallets: wallets, walletTransactions: ledger } = value as Operations & Record<string, unknown>
+  if (!hasStrings(setup, ['source', 'created_at', 'eligibility_reference_date']) || !Array.isArray(rules) || !Array.isArray(wallets) || !Array.isArray(ledger)) return false
+  const granted = setup.opening_balance_driver_ids
+  const setupOk = ['seed', 'upgrade'].includes(String(setup.source)) && isTextOrNull(setup.backup_key)
+    && (setup.from_version === null || isWhole(setup.from_version, 1)) && Array.isArray(granted) && granted.every((id) => typeof id === 'string')
+  const ruleOk = rules.every((r) => hasStrings(r, ['id', 'service_type', 'effective_from', 'changed_by']) && SERVICE_TYPES.some((service) => service === r.service_type)
+    && isShareBps(r.driver_share_bps) && typeof r.is_active === 'boolean' && (r.is_active ? r.effective_until === null : typeof r.effective_until === 'string'))
+  const walletOk = wallets.every((w) => hasStrings(w, ['driver_id', 'updated_at']) && w.currency === 'PHP'
+    && isWhole(w.earned_payout_centavos, 0) && isWhole(w.prepaid_load_centavos, 0))
+  const ledgerOk = ledger.every((e) => hasStrings(e, ['id', 'driver_id', 'description', 'created_at']) && WALLET_KINDS.some((kind) => kind === e.wallet_kind)
+    && e.transaction_type === 'opening_balance' && e.direction === 'credit' && e.trip_id === null
+    && isWhole(e.amount_centavos, 1) && isWhole(e.balance_after_centavos, 0))
+  const shareOk = value.trips.every((t) => t.driver_share_bps === null || isShareBps(t.driver_share_bps))
+  if (!setupOk || !ruleOk || !walletOk || !ledgerOk || !shareOk) return false
 
-  /** Saved data from before the mock-confirmed booking gets it once, matched by id. Nothing else changes. */
-  const addMockConfirmedBooking = (records: DemoRecords): DemoRecords => {
-    if (records.bookings.some((booking) => booking.id === MOCK_CONFIRMED_BOOKING_ID)) return records
-    const booking = seed().bookings.find((candidate) => candidate.id === MOCK_CONFIRMED_BOOKING_ID)
-    if (!booking) return records
-    const updated = { ...records, bookings: [...records.bookings, booking] }
-    try { write(updated) } catch { /* reported on the next write; reading still works */ }
-    return updated
+  const records = value as DemoRecords
+  const drivers = new Set(records.drivers.map((d) => d.id))
+  return unique(records.fareSplitRules.map((r) => r.id))
+    && SERVICE_TYPES.every((service) => records.fareSplitRules.filter((r) => r.service_type === service && r.is_active).length === 1)
+    // Exactly one wallet per driver, and no wallet or entry without one.
+    && unique(records.driverWallets.map((w) => w.driver_id)) && records.driverWallets.length === drivers.size
+    && records.driverWallets.every((w) => drivers.has(w.driver_id)) && records.walletTransactions.every((e) => drivers.has(e.driver_id))
+    && unique(records.walletTransactions.map((e) => e.id)) && ledgerAgrees(records.driverWallets, records.walletTransactions)
+    // Each granted driver has one opening entry per balance, and nobody else has any.
+    && sameList(records.walletTransactions.map((e) => `${e.driver_id} ${e.wallet_kind}`),
+      records.walletSetup.opening_balance_driver_ids.flatMap((id) => WALLET_KINDS.map((kind) => `${id} ${kind}`)))
+}
+
+const sameList = (a: readonly string[], b: readonly string[]) => a.length === b.length && JSON.stringify([...a].sort()) === JSON.stringify([...b].sort())
+
+/**
+ * Version 1 had no bookings or trip events. Existing trips keep every saved field and get empty ones:
+ * no booking link, time, reading or event is made up for them.
+ */
+function toVersion2(data: unknown, seeded: Operations): unknown {
+  if (!isObject(data) || !Array.isArray(data.trips)) return data // left for validation to refuse
+  const trips = data.trips.map((trip) => isObject(trip)
+    ? { ...trip, booking_id: null, started_at: null, completed_at: null, start_odometer_km: null, end_odometer_km: null }
+    : trip)
+  // Only the starting bookings that belong to no trip.
+  const bookings = seeded.bookings.filter((booking) => !seeded.trips.some((trip) => trip.booking_id === booking.id))
+  return { ...data, trips, bookings, tripEvents: [] }
+}
+
+/** Every record is kept. No rate, booking link, settlement or earning is made up for an existing trip. */
+function toVersion3(data: Operations, seeded: Operations, now: Date, fromVersion: number, backupKey: string): DemoRecords {
+  // Data saved before the mock-confirmed booking existed gets it once, matched by id.
+  const missing: Booking[] = data.bookings.some((booking) => booking.id === MOCK_CONFIRMED_BOOKING_ID) ? []
+    : seeded.bookings.filter((booking) => booking.id === MOCK_CONFIRMED_BOOKING_ID)
+  return {
+    ...data,
+    bookings: [...data.bookings, ...missing],
+    trips: data.trips.map((trip) => ({ ...trip, driver_share_bps: null })),
+    ...startWallets(data.drivers, now, { source: 'upgrade', from_version: fromVersion, backup_key: backupKey }),
+  }
+}
+
+const damaged = () => new RecordsError('corrupt', 'The demo data saved in this browser is damaged. Reset the demo data to continue.')
+const newer = () => new RecordsError('newer_version', 'The saved demo data comes from a newer version of this app. Update the app, or reset the demo data.')
+
+function openEnvelope(text: string): { version: number; data: unknown } {
+  let envelope: unknown
+  try { envelope = JSON.parse(text) } catch { throw damaged() }
+  if (!isObject(envelope) || typeof envelope.schemaVersion !== 'number') throw damaged()
+  if (envelope.schemaVersion > SCHEMA_VERSION) throw newer()
+  return { version: envelope.schemaVersion, data: envelope.data }
+}
+
+function parse(text: string): DemoRecords {
+  const { version, data } = openEnvelope(text)
+  if (version !== SCHEMA_VERSION || !isDemoRecords(data)) throw damaged()
+  return data
+}
+const serialize = (data: DemoRecords): string => JSON.stringify({ schemaVersion: SCHEMA_VERSION, data })
+
+/** The first unused key, so that no backup ever takes the place of another. */
+function freeKey(name: string, keys: readonly string[]): string {
+  let n = 1
+  while (keys.includes(`${RECORDS_KEY}.${name}-${n}`)) n += 1
+  return `${RECORDS_KEY}.${name}-${n}`
+}
+
+/**
+ * What no change may alter: how the wallets were set up, ledger entries, the rate saved with a trip, and share
+ * rules, except that the current one can be closed. New records are added after the existing ones.
+ */
+const permanent = (records: DemoRecords, like = records) => JSON.stringify([
+  records.walletSetup,
+  records.walletTransactions.slice(0, like.walletTransactions.length),
+  records.trips.slice(0, like.trips.length).map((trip) => [trip.id, trip.driver_share_bps]),
+  records.fareSplitRules.slice(0, like.fareSplitRules.length).map((rule, index) => [
+    rule.id, rule.service_type, rule.driver_share_bps, rule.effective_from, rule.changed_by,
+    // A closed rule stays closed, with the end it was given.
+    like.fareSplitRules[index].is_active ? null : [rule.is_active, rule.effective_until],
+  ]),
+])
+
+/** `legacy` is where versions 1 and 2 are read from. It is not touched once the records are in `documents`. */
+export function createRecordsStore(
+  documents: DocumentStore, legacy: Pick<Storage, 'getItem'>, now: () => Date = () => new Date(),
+): RecordsStore {
+  const readLegacy = (): string | null => {
+    try {
+      return legacy.getItem(LEGACY_RECORDS_KEY)
+    } catch {
+      // Saved records may exist there, so new ones are not started in their place.
+      throw new RecordsError('storage', 'This browser does not allow access to local storage, where earlier demo records may be saved.')
+    }
+  }
+
+  /** The records for a browser that has none in IndexedDB yet, with the backup to save beside them. */
+  function start(keys: readonly string[]): { records: DemoRecords; backup?: { key: string; text: string } } {
+    const at = now()
+    const text = readLegacy()
+    if (text === null) return { records: seedRecords(at) }
+    const { version, data } = openEnvelope(text)
+    if (version !== 1 && version !== 2) throw damaged()
+    const seeded = seedOperations(at)
+    const previous = version === 1 ? toVersion2(data, seeded) : data
+    if (!isOperations(previous)) throw damaged()
+    const backup = { key: freeKey(`v${version}`, keys), text }
+    const records = toVersion3(previous, seeded, at, version, backup.key)
+    if (!isDemoRecords(records)) throw damaged()
+    return { records, backup }
   }
 
   return {
-    write,
-    read() {
-      const raw = load()
-      if (raw === null) {
-        const records = seed()
-        // If the first save fails the demo can still be viewed; saving a change reports the problem.
-        try { write(records) } catch { /* reported on the next write */ }
-        return records
-      }
-      let envelope: unknown
-      try { envelope = JSON.parse(raw) } catch { throw damaged() }
-      if (!isObject(envelope) || typeof envelope.schemaVersion !== 'number') throw damaged()
-      if (envelope.schemaVersion > version) {
-        throw new RecordsError('newer_version', 'The saved demo data comes from a newer version of this app. Update the app, or reset the demo data.')
-      }
-      let data = envelope.data
-      for (let from = envelope.schemaVersion; from < version; from += 1) {
-        const migrate = migrations[from]
-        if (!migrate) throw damaged()
-        data = migrate(data)
-      }
-      if (!isDemoRecords(data)) throw damaged()
-      if (envelope.schemaVersion < version) {
-        // Nothing is replaced unless the original has been copied first.
-        if (envelope.schemaVersion === 1) {
-          try { store.setItem(V1_BACKUP_KEY, raw) } catch {
-            throw new RecordsError('storage', 'The saved demo data could not be backed up before updating it, so it was left unchanged.')
-          }
+    async read() {
+      const text = await documents.read(RECORDS_KEY)
+      if (text !== null) return parse(text)
+      return documents.transact(RECORDS_KEY, (current, keys) => {
+        if (current !== null) return { result: parse(current) } // another tab was first
+        const { records, backup } = start(keys)
+        return { result: records, save: serialize(records), backup }
+      })
+    },
+    update(change) {
+      return documents.transact(RECORDS_KEY, (current, keys) => {
+        const { records, backup }: ReturnType<typeof start> = current === null ? start(keys) : { records: parse(current) }
+        const before = structuredClone(records)
+        const result = change(records)
+        if (result instanceof Promise) throw new Error('A records change must not wait for anything.')
+        if (!isDemoRecords(records) || permanent(records, before) !== permanent(before)) {
+          throw new RecordsError('blocked', 'The change was not saved because it would leave the demo records inconsistent.')
         }
-        write(data)
-      }
-      return addMockConfirmedBooking(data)
+        const text = serialize(records)
+        return text === current ? { result } : { result, save: text, backup }
+      })
     },
     reset() {
-      const previous = load()
-      if (previous !== null) {
-        try { store.setItem(BACKUP_KEY, previous) } catch { /* the backup is best effort */ }
-      }
-      write(seed())
+      return documents.transact(RECORDS_KEY, (current, keys) => {
+        const previous = current ?? readLegacy()
+        return {
+          result: undefined,
+          save: serialize(seedRecords(now())),
+          backup: previous === null ? undefined : { key: freeKey('reset', keys), text: previous },
+        }
+      })
     },
   }
 }

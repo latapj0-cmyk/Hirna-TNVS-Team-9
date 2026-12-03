@@ -7,5 +7,6 @@ import type { Backend } from './types.ts'
  */
 export async function loadBackend(rawMode: string | undefined, enable: string | undefined): Promise<Backend> {
   if (resolveAppMode(rawMode, enable) === 'supabase') return (await import('./supabaseBackend.ts')).supabaseBackend
-  return (await import('./mock/mockBackend.ts')).createMockBackend(window.localStorage)
+  const [{ createMockBackend }, { indexedDbDocuments }] = await Promise.all([import('./mock/mockBackend.ts'), import('./mock/documentStore.ts')])
+  return createMockBackend(window.localStorage, indexedDbDocuments())
 }

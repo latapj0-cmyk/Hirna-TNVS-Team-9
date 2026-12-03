@@ -17,7 +17,7 @@ function signedIn(role: Team9Role | null) {
   const backing = memory()
   const account = DEMO_ACCOUNTS.find((candidate) => candidate.role === role)
   if (account) backing.values.set(DEMO_SESSION_KEY, account.email)
-  const backend = createMockBackend(backing.store)
+  const backend = createMockBackend(backing.store, backing.documents)
   return { ...backing, records: backend.records!, data: backend.data }
 }
 type Backend = ReturnType<typeof signedIn>
@@ -30,7 +30,7 @@ const DRIVERS: Record<string, [readonly Team9Role[], (b: Backend) => Promise<unk
   get: [[A, D, F], (b) => b.records.drivers.get('demo-driver-1')],
   create: [[A], (b) => b.records.drivers.create(driverInput())],
   update: [[A], (b) => b.records.drivers.update('demo-driver-30', driverInput())],
-  remove: [[A], (b) => b.records.drivers.remove('demo-driver-30')],
+  remove: [[A], (b) => b.records.drivers.remove('demo-driver-12')], // no trips and an empty wallet
 }
 const VEHICLES: typeof DRIVERS = {
   list: [[A, D, F], (b) => b.records.vehicles.list()],
@@ -55,6 +55,9 @@ const DISPATCH: typeof DRIVERS = {
 }
 const WALLET: typeof DRIVERS = {
   listCompletedTrips: [[A], (b) => b.records.wallet.listCompletedTrips()],
+  getOverview: [[A], (b) => b.records.wallet.getOverview()],
+  listRates: [[A], (b) => b.records.wallet.listRates()],
+  setRate: [[A], (b) => b.records.wallet.setRate('city_ride', 8000)],
 }
 const QUEUE_ROLES: Record<QueueKey, readonly Team9Role[]> = {
   drivers: [A, D, F], vehicles: [A, D, F], trips: [A, D, F], bookings: [A, D, F], compliance: [A, D, F], 'low-stock': [A, S], integrations: [A],
@@ -71,7 +74,7 @@ async function expect(role: Team9Role | null, allowed: readonly Team9Role[], cal
   const backend = signedIn(role)
   if (role && allowed.includes(role)) return void (await call(backend))
   await assert.rejects(call(backend), (error: unknown) => error instanceof RecordsError && error.code === 'forbidden', `${role} ${name}`)
-  assert.equal(backend.values.get(RECORDS_KEY), undefined, `${role} ${name} touched storage`)
+  assert.equal(backend.saved.size, 0, `${role} ${name} touched storage`)
 }
 
 test('the matrix covers every method the backend offers', () => {
@@ -131,7 +134,7 @@ test('no method returns a restricted field to a limited role', async () => {
   const backend = signedIn(A)
   await backend.records.drivers.list()
   // Plant a marker in every restricted field, then read through every method.
-  const saved = JSON.parse(backend.values.get(RECORDS_KEY)!) as { data: ReturnType<typeof seedRecords> }
+  const saved = JSON.parse(backend.saved.get(RECORDS_KEY)!) as { data: ReturnType<typeof seedRecords> }
   for (const driver of saved.data.drivers) {
     Object.assign(driver, {
       mobile_number: 'MARK-CONTACT', email: 'MARK-DRIVER@x', lto_license_number: `MARK-DRIVER-${driver.id}`,
@@ -144,7 +147,7 @@ test('no method returns a restricted field to a limited role', async () => {
     for (const document of vehicle.documents) document.document_number = 'MARK-VEHICLE'
     for (const record of vehicle.maintenance) Object.assign(record, { verification_evidence: 'MARK-VEHICLE', notes: 'MARK-VEHICLE' })
   }
-  backend.values.set(RECORDS_KEY, JSON.stringify(saved))
+  backend.saved.set(RECORDS_KEY, JSON.stringify(saved))
 
   const reads: ((b: Backend) => Promise<unknown>)[] = [
     ...['list', 'get'].map((name) => DRIVERS[name][1]),
@@ -163,6 +166,7 @@ test('no method returns a restricted field to a limited role', async () => {
     const text = JSON.stringify(returned)
     assert.ok(!text.includes('MARK-DRIVER'), `${role} received restricted driver data`)
     assert.ok(!text.includes('MARK-VEHICLE'), `${role} received restricted vehicle data`)
+    assert.doesNotMatch(text, /wallet|balance|ledger|centavos|share_bps|hasFinancialRecords|opening|earned|prepaid/i, `${role} received wallet data`)
     // Mobile numbers are for dispatch only; the Store Keeper receives no driver at all.
     assert.equal(text.includes('MARK-CONTACT'), role === D, `${role} and mobile numbers`)
     if (role === S) assert.doesNotMatch(text, /DEMO-D\d|Demo","Driver|Demo Driver/)

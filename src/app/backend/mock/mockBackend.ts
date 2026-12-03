@@ -1,6 +1,6 @@
-// Local demonstration backend. It makes no network requests. Drivers, vehicles, bookings and trips persist
-// in browser storage; low stock, parts usage and integration events are read-only sample data. It must not
-// import the Supabase client or any feature service; tests/mockMode.test.ts checks that.
+// Local demonstration backend. It makes no network requests. Drivers, vehicles, bookings, trips and wallets
+// persist in the browser's database (IndexedDB); low stock, parts usage and integration events are read-only
+// sample data. It must not import the Supabase client or any feature service; tests/mockMode.test.ts checks that.
 //
 // Demo sign-in is a development convenience, not authentication: anyone can pick any role, and the
 // role guards in the interface protect nothing.
@@ -22,9 +22,10 @@ import type { Backend, DashboardData, DemoAccount } from '../types.ts'
 import { hasDate, summarizeDispatch } from '../../../features/dispatch/summary.ts'
 import type { DispatchRepository } from '../../../features/dispatch/types.ts'
 import { demoData } from './fixtures.ts'
+import type { DocumentStore } from './documentStore.ts'
 import { createRecords } from './repositories.ts'
-import { seedRecords } from './seed.ts'
-import { createRecordsStore, isOpenTrip, type DemoRecords, type KeyValueStore, type RecordsStore } from './storage.ts'
+import type { DemoRecords } from './seed.ts'
+import { createRecordsStore, isOpenTrip, type KeyValueStore, type RecordsStore } from './storage.ts'
 
 export const DEMO_SESSION_KEY = 'hirna.demo.account'
 
@@ -64,14 +65,14 @@ function demoDashboard(store: RecordsStore, currentRole: () => Team9Role | null,
 
   const loaders: Record<QueueKey, () => Promise<QueueTable>> = {
     drivers: async () => {
-      const table = driversTable(store.read().drivers.filter((d) => d.status === 'qualified')
+      const table = driversTable((await store.read()).drivers.filter((d) => d.status === 'qualified')
         .sort((a, b) => (a.license_valid_until ?? '9999').localeCompare(b.license_valid_until ?? '9999')))
       return canContactDrivers(currentRole()) ? table : withoutColumn(table, 'Mobile')
     },
-    vehicles: async () => vehiclesTable(store.read().vehicles.filter((v) => v.status === 'available')
+    vehicles: async () => vehiclesTable((await store.read()).vehicles.filter((v) => v.status === 'available')
       .sort((a, b) => a.vehicle_code.localeCompare(b.vehicle_code))),
     trips: async () => {
-      const { trips, drivers, vehicles } = store.read()
+      const { trips, drivers, vehicles } = await store.read()
       return tripsTable(trips.filter(isOpenTrip).map((trip) => ({
         id: trip.id, status: trip.status, assigned_at: trip.assigned_at,
         drivers: drivers.find((d) => d.id === trip.driver_id) ?? null,
@@ -81,11 +82,11 @@ function demoDashboard(store: RecordsStore, currentRole: () => Team9Role | null,
     },
     bookings: async () => {
       const today = manilaDate(new Date())
-      const table = bookingsTable(store.read().bookings.filter((b) => manilaDate(new Date(b.requested_at)) === today)
+      const table = bookingsTable((await store.read()).bookings.filter((b) => manilaDate(new Date(b.requested_at)) === today)
         .sort((a, b) => a.requested_at.localeCompare(b.requested_at)))
       return can(currentRole(), 'dispatch.manage') ? table : withoutColumn(table, 'Quoted fare')
     },
-    compliance: async () => complianceTable(expiringDocuments(complianceDocuments(store.read()), manilaDate(new Date()))),
+    compliance: async () => complianceTable(expiringDocuments(complianceDocuments(await store.read()), manilaDate(new Date()))),
     'low-stock': async () => lowStockTable(data().items.filter(isLowStock)),
     integrations: async () => integrationsTable(data().integrationLogs.filter((log) => UNRESOLVED_INTEGRATION_STATUSES.includes(log.status))),
   }
@@ -109,7 +110,7 @@ function demoDashboard(store: RecordsStore, currentRole: () => Team9Role | null,
     loadTrend: async (from, to) => {
       if (!canAny(currentRole(), ['reports.read', 'dispatch.manage'])) throw forbidden()
       // Saved trips only, on their recorded completion date. None is settled here, so there is no revenue.
-      const completed = store.read().trips.filter((trip) => hasDate(trip.completed_at))
+      const completed = (await store.read()).trips.filter((trip) => hasDate(trip.completed_at))
         .map(({ status, completed_at }) => ({ status, completed_at, settlement_id: null, final_gross_fare: null }))
       return buildTrend(completed, from, to).map((point) => ({ ...point, revenue: null }))
     },
@@ -124,7 +125,7 @@ function demoDashboard(store: RecordsStore, currentRole: () => Team9Role | null,
     },
     loadMaintenanceMilestones: async () => {
       require('fleet.read')
-      const vehicles = store.read().vehicles.filter((v) => v.status !== 'inactive')
+      const vehicles = (await store.read()).vehicles.filter((v) => v.status !== 'inactive')
       // A milestone carries its vehicle, so pass on only what it needs: no documents, evidence or notes.
       const identified = vehicles.map(({
         id, vehicle_code, plate_number, current_odometer_km, service_interval_km, last_service_odometer_km, last_service_at, service_config_verified_at,
@@ -145,14 +146,15 @@ function demoDashboard(store: RecordsStore, currentRole: () => Team9Role | null,
   }
 }
 
-export function createMockBackend(store: KeyValueStore): Backend {
+/** `store` keeps the demo sign-in and is where older demo records are upgraded from; `documents` keeps the records. */
+export function createMockBackend(store: KeyValueStore, documents: DocumentStore): Backend {
   const listeners = new Set<(userId: string | null) => void>()
   const find = (email: string | null) => DEMO_ACCOUNTS.find((account) => account.email === email)
   // The email doubles as the user id; an unrecognised stored value counts as signed out.
   const current = () => find(store.getItem(DEMO_SESSION_KEY))?.email ?? null
   const notify = () => listeners.forEach((listener) => listener(current()))
 
-  const recordsStore = createRecordsStore(store, () => seedRecords(new Date()))
+  const recordsStore = createRecordsStore(documents, store)
   const currentRole = () => find(store.getItem(DEMO_SESSION_KEY))?.role ?? null
 
   const records = createRecords(recordsStore, currentRole)

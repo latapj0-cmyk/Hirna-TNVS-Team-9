@@ -22,6 +22,8 @@ export type DriverView = Pick<Driver, 'id' | 'driver_code' | 'first_name' | 'mid
   onActiveTrip: boolean
   /** Any trip, open or closed. Such a driver is never deleted and keeps their driver code. */
   hasTripHistory: boolean
+  /** Wallet history or a balance: such a driver is never deleted. Administrator only, absent for other roles. */
+  hasFinancialRecords?: boolean
   needsReview: boolean
   full: Driver | null
 }
