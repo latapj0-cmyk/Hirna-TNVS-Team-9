@@ -1,5 +1,7 @@
 // What the interface needs from a data source. Implemented by supabaseBackend and mock/mockBackend.
 import type { StockRisk, TrendPoint } from '../../features/dashboard/logic.ts'
+import type { DispatchSummary } from '../../features/dispatch/summary.ts'
+import type { DispatchRepository } from '../../features/dispatch/types.ts'
 import type { Milestone } from '../../features/dashboard/maintenance.ts'
 import type { QueueKey } from '../../features/dashboard/queues.ts'
 import type { QueueTable } from '../../features/dashboard/queueTables.ts'
@@ -27,15 +29,18 @@ export type DashboardData = {
   metrics: Record<QueueKey, () => Promise<number>>
   queues: Record<QueueKey, () => Promise<QueueTable>>
   loadTrend: (from: string, to: string) => Promise<TrendPoint[]>
+  /** Only where local booking and trip records exist. */
+  loadDispatchSummary?: () => Promise<DispatchSummary>
   loadStockRisks: () => Promise<StockRisk[]>
   loadMaintenanceMilestones: () => Promise<Milestone[]>
   loadIntegrationHealth: () => Promise<IntegrationHealthRow[]>
 }
 
-/** Driver and vehicle records that can be browsed and, by permitted roles, changed. */
+/** Driver, vehicle and dispatch records that can be browsed and, by permitted roles, changed. */
 export type Records = {
   drivers: DriverRepository
   vehicles: VehicleRepository
+  dispatch: DispatchRepository
   /** Restores the demo records to their starting state. */
   reset: () => Promise<void>
 }

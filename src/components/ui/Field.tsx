@@ -58,7 +58,7 @@ export function TextAreaField({ label, error, hint, className = '', ...props }: 
 
 export function SearchField({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {
   return (
-    <label className="relative block min-w-0 flex-1 sm:max-w-xs">
+    <label className="relative block min-w-48 flex-1 sm:max-w-xs">
       <span className="sr-only">{label}</span>
       <Icon name="search" className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-slate-400" />
       <input type="search" value={value} placeholder={label} onChange={(event) => onChange(event.target.value)} className={`w-full pl-9 ${CONTROL}`} />

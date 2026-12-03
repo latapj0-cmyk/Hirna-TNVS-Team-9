@@ -1,6 +1,6 @@
-// Local demonstration backend. It makes no network requests. Drivers and vehicles persist in browser
-// storage; everything else is read-only sample data. It must not import the Supabase client or any
-// feature service; tests/mockMode.test.ts checks that.
+// Local demonstration backend. It makes no network requests. Drivers, vehicles, bookings and trips persist
+// in browser storage; low stock, parts usage and integration events are read-only sample data. It must not
+// import the Supabase client or any feature service; tests/mockMode.test.ts checks that.
 //
 // Demo sign-in is a development convenience, not authentication: anyone can pick any role, and the
 // role guards in the interface protect nothing.
@@ -10,7 +10,7 @@ import {
 import { maintenanceMilestones } from '../../../features/dashboard/maintenance.ts'
 import { fullName } from '../../../features/drivers/rules.ts'
 import { preventiveRecords } from '../../../features/fleet/rules.ts'
-import { findQueue, type QueueKey } from '../../../features/dashboard/queues.ts'
+import { canOpenQueue, findQueue, type QueueKey } from '../../../features/dashboard/queues.ts'
 import {
   bookingsTable, complianceTable, driversTable, integrationsTable, lowStockTable, tripsTable, vehiclesTable, withoutColumn, type QueueTable,
 } from '../../../features/dashboard/queueTables.ts'
@@ -19,6 +19,8 @@ import { RecordsError } from '../../../lib/records.ts'
 import type { Team9Role } from '../../../types/database.ts'
 import { manilaDate } from '../../../utils/datetime.ts'
 import type { Backend, DashboardData, DemoAccount } from '../types.ts'
+import { hasDate, summarizeDispatch } from '../../../features/dispatch/summary.ts'
+import type { DispatchRepository } from '../../../features/dispatch/types.ts'
 import { demoData } from './fixtures.ts'
 import { createRecords } from './repositories.ts'
 import { seedRecords } from './seed.ts'
@@ -49,12 +51,15 @@ function complianceDocuments({ drivers, vehicles }: DemoRecords): ComplianceDocu
   ]
 }
 
-function demoDashboard(store: RecordsStore, currentRole: () => Team9Role | null): DashboardData {
+function demoDashboard(store: RecordsStore, currentRole: () => Team9Role | null, dispatch: DispatchRepository): DashboardData {
   const data = () => demoData(new Date())
   // Demo behaviour like the route guards, so a direct call gets no more than the screens would.
   const forbidden = () => new RecordsError('forbidden', 'Your role does not allow this.')
   const require = (permission: Permission) => {
     if (!can(currentRole(), permission)) throw forbidden()
+  }
+  const requireQueue = (key: QueueKey) => {
+    if (!canOpenQueue(currentRole(), findQueue(key)!, true)) throw forbidden()
   }
 
   const loaders: Record<QueueKey, () => Promise<QueueTable>> = {
@@ -74,13 +79,18 @@ function demoDashboard(store: RecordsStore, currentRole: () => Team9Role | null)
         bookings: { pickup_label: trip.pickup_label, dropoff_label: trip.dropoff_label },
       })))
     },
-    bookings: async () => bookingsTable(data().bookings),
+    bookings: async () => {
+      const today = manilaDate(new Date())
+      const table = bookingsTable(store.read().bookings.filter((b) => manilaDate(new Date(b.requested_at)) === today)
+        .sort((a, b) => a.requested_at.localeCompare(b.requested_at)))
+      return can(currentRole(), 'dispatch.manage') ? table : withoutColumn(table, 'Quoted fare')
+    },
     compliance: async () => complianceTable(expiringDocuments(complianceDocuments(store.read()), manilaDate(new Date()))),
     'low-stock': async () => lowStockTable(data().items.filter(isLowStock)),
     integrations: async () => integrationsTable(data().integrationLogs.filter((log) => UNRESOLVED_INTEGRATION_STATUSES.includes(log.status))),
   }
   const guarded = (key: QueueKey) => async () => {
-    require(findQueue(key)!.permission)
+    requireQueue(key)
     return loaders[key]()
   }
   const queues: Record<QueueKey, () => Promise<QueueTable>> = {
@@ -98,7 +108,15 @@ function demoDashboard(store: RecordsStore, currentRole: () => Team9Role | null)
     },
     loadTrend: async (from, to) => {
       if (!canAny(currentRole(), ['reports.read', 'dispatch.manage'])) throw forbidden()
-      return buildTrend(data().completedTrips, from, to)
+      // Saved trips only, on their recorded completion date. None is settled here, so there is no revenue.
+      const completed = store.read().trips.filter((trip) => hasDate(trip.completed_at))
+        .map(({ status, completed_at }) => ({ status, completed_at, settlement_id: null, final_gross_fare: null }))
+      return buildTrend(completed, from, to).map((point) => ({ ...point, revenue: null }))
+    },
+    // The repository applies the role's access, so the counts hold nothing the screens would not.
+    loadDispatchSummary: async () => {
+      const [bookings, trips] = await Promise.all([dispatch.listBookings(), dispatch.listTrips()])
+      return summarizeDispatch(bookings, trips, can(currentRole(), 'dispatch.manage'))
     },
     loadStockRisks: async () => {
       require('inventory.manage')
@@ -137,11 +155,13 @@ export function createMockBackend(store: KeyValueStore): Backend {
   const recordsStore = createRecordsStore(store, () => seedRecords(new Date()))
   const currentRole = () => find(store.getItem(DEMO_SESSION_KEY))?.role ?? null
 
+  const records = createRecords(recordsStore, currentRole)
+
   return {
     mode: 'mock',
     demoAccounts: DEMO_ACCOUNTS,
-    data: demoDashboard(recordsStore, currentRole),
-    records: createRecords(recordsStore, currentRole),
+    data: demoDashboard(recordsStore, currentRole, records.dispatch),
+    records,
     auth: {
       subscribe(listener) {
         listeners.add(listener)

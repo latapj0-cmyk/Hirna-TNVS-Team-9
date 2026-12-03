@@ -1,4 +1,4 @@
-// Driver and vehicle repositories over browser storage. Every call re-reads storage, so tabs and the
+// Driver, vehicle and dispatch repositories over browser storage. Every call re-reads storage, so tabs and the
 // dashboard see the same records. Role checks here are demo behaviour only, not security.
 import { driverEligibility, needsReview, normalizeDriver, validateDriver } from '../../../features/drivers/rules.ts'
 import type { Driver, DriverInput, DriverRepository, DriverView } from '../../../features/drivers/types.ts'
@@ -10,20 +10,12 @@ import { RecordsError } from '../../../lib/records.ts'
 import type { Team9Role } from '../../../types/database.ts'
 import { manilaDate, manilaDayStartIso } from '../../../utils/datetime.ts'
 import type { Records } from '../types.ts'
+import { createDispatch } from './dispatchRepository.ts'
+import { find, newId } from './shared.ts'
 import { isOpenTrip, type DemoRecords, type RecordsStore } from './storage.ts'
-
-let counter = 0
-const newId = (prefix: string): string =>
-  globalThis.crypto.randomUUID?.() ?? `${prefix}-${Date.now().toString(36)}-${(counter += 1).toString(36)}`
 
 const invalid = (fields: Record<string, string>) => {
   if (Object.keys(fields).length > 0) throw new RecordsError('invalid', 'Correct the highlighted fields.', fields)
-}
-
-function find<Row extends { id: string }>(rows: Row[], id: string, kind: string): Row {
-  const row = rows.find((candidate) => candidate.id === id)
-  if (!row) throw new RecordsError('not_found', `This ${kind} no longer exists.`)
-  return row
 }
 
 export function createRecords(
@@ -221,7 +213,8 @@ export function createRecords(
   return {
     drivers,
     vehicles,
-    // A reset replaces every master record, so it is an edit like any other, damaged data included.
+    dispatch: createDispatch(store, currentRole, now),
+    // A reset replaces every saved record, so only the administrator may run it, damaged data included.
     async reset() {
       if (currentRole() !== 'administrator') throw new RecordsError('forbidden', 'Only the administrator can reset the demo data.')
       store.reset()

@@ -1,6 +1,10 @@
 import type { ReactNode } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router'
 import { DashboardPage } from '../features/dashboard/DashboardPage.tsx'
+import { BookingPage } from '../features/dispatch/BookingPage.tsx'
+import { DispatchPage } from '../features/dispatch/DispatchPage.tsx'
+import { TripHistoryPage } from '../features/dispatch/TripHistoryPage.tsx'
+import { TripPage } from '../features/dispatch/TripPage.tsx'
 import { QueuePage } from '../features/dashboard/QueuePage.tsx'
 import { DriverFormPage } from '../features/drivers/DriverFormPage.tsx'
 import { DriverProfilePage } from '../features/drivers/DriverProfilePage.tsx'
@@ -22,9 +26,9 @@ export function App() {
   const { records } = useBackend()
   // Modules with record screens replace the read-only page when the backend has repositories.
   const screens: Partial<Record<string, ReactNode>> = records
-    ? { drivers: <DriversPage />, fleet: <ByFleetAccess operational={<FleetPage />} service={<ServiceFleetPage />} /> }
+    ? { drivers: <DriversPage />, fleet: <ByFleetAccess operational={<FleetPage />} service={<ServiceFleetPage />} />, dispatch: <DispatchPage /> }
     : {}
-  const guarded = (key: 'drivers' | 'fleet', screen: ReactNode, manage = false) => (
+  const guarded = (key: 'drivers' | 'fleet' | 'dispatch', screen: ReactNode, manage = false) => (
     <RequireModule module={moduleByKey(key) as AppModule}>
       {manage ? <RequirePermission permission={`${key}.manage`}>{screen}</RequirePermission> : screen}
     </RequireModule>
@@ -49,6 +53,9 @@ export function App() {
                   <Route path="/fleet/new" element={guarded('fleet', <VehicleFormPage key="new" />, true)} />
                   <Route path="/fleet/:id" element={guarded('fleet', <ByFleetAccess operational={<VehicleProfilePage />} service={<ServiceVehiclePage />} />)} />
                   <Route path="/fleet/:id/edit" element={guarded('fleet', <VehicleFormPage key="edit" />, true)} />
+                  <Route path="/dispatch/history" element={guarded('dispatch', <TripHistoryPage />)} />
+                  <Route path="/dispatch/bookings/:id" element={guarded('dispatch', <BookingPage />)} />
+                  <Route path="/dispatch/trips/:id" element={guarded('dispatch', <TripPage />)} />
                 </>
               )}
               <Route path="/queues/:queueKey" element={<QueuePage />} />

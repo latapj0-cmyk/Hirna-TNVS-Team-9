@@ -15,6 +15,8 @@ test('other roles only reach their queues', () => {
   assert.deepEqual(keys('operational_dispatcher'), ['drivers', 'vehicles', 'trips', 'bookings', 'compliance'])
   assert.deepEqual(keys('store_keeper'), ['low-stock'])
   assert.deepEqual(keys('fleet_auditor'), ['drivers', 'vehicles', 'compliance'])
+  assert.deepEqual(queuesFor('fleet_auditor', true).map((queue) => queue.key), ['drivers', 'vehicles', 'trips', 'bookings', 'compliance'])
+  assert.deepEqual(queuesFor('store_keeper', true).map((queue) => queue.key), ['low-stock'])
 })
 
 test('denies privileged actions, missing roles and unknown queues', () => {

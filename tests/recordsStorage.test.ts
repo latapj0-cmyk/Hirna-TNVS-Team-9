@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createMockBackend, DEMO_SESSION_KEY } from '../src/app/backend/mock/mockBackend.ts'
 import { seedRecords } from '../src/app/backend/mock/seed.ts'
-import { BACKUP_KEY, createRecordsStore, isDemoRecords, RECORDS_KEY, SCHEMA_VERSION } from '../src/app/backend/mock/storage.ts'
+import { BACKUP_KEY, createRecordsStore, isDemoRecords, MOCK_CONFIRMED_BOOKING_ID, RECORDS_KEY, SCHEMA_VERSION, V1_BACKUP_KEY } from '../src/app/backend/mock/storage.ts'
 import { driverInput, memory, NOW, refuses, setup, vehicleInput } from './support/records.ts'
 
 const seed = () => seedRecords(NOW)
@@ -14,7 +14,7 @@ test('seed data is written once, with the schema version, and is valid', () => {
   createRecordsStore(store, seed).read()
   assert.equal(envelope(values).schemaVersion, SCHEMA_VERSION)
   // A later start, even with a different seed, keeps what is stored.
-  const again = createRecordsStore(store, () => ({ drivers: [], vehicles: [], trips: [] })).read()
+  const again = createRecordsStore(store, () => ({ drivers: [], vehicles: [], bookings: [], trips: [], tripEvents: [] })).read()
   assert.equal(again.drivers.length, 30)
 })
 
@@ -79,6 +79,123 @@ test('an older version is migrated step by step and saved', () => {
   }, 2).read()
   assert.equal(migrated.drivers[0].notes, 'migrated')
   assert.equal(envelope(values).schemaVersion, 2)
+})
+
+/** The seed as version 1 saved it: no bookings, events or trip history fields, and vehicle 4 on_trip. */
+function versionOne() {
+  const { drivers, vehicles, trips } = seed()
+  vehicles[3].status = 'on_trip'
+  return {
+    drivers, vehicles,
+    trips: trips.map(({ id, status, assigned_at, driver_id, vehicle_id, pickup_label, dropoff_label }) =>
+      ({ id, status, assigned_at, driver_id, vehicle_id, pickup_label, dropoff_label })),
+  }
+}
+const saveVersionOne = (values: Map<string, string>, data: unknown = versionOne()) => {
+  const raw = JSON.stringify({ schemaVersion: 1, data })
+  values.set(RECORDS_KEY, raw)
+  return raw
+}
+
+test('version 1 data is migrated without making up history, and the original is kept', () => {
+  const { store, values } = memory()
+  const old = versionOne()
+  old.drivers[0].notes = 'edited by the user'
+  const raw = saveVersionOne(values, old)
+  const migrated = createRecordsStore(store, seed).read()
+
+  assert.equal(values.get(V1_BACKUP_KEY), raw)
+  assert.equal(envelope(values).schemaVersion, 2)
+  assert.deepEqual(migrated.drivers, old.drivers)
+  assert.deepEqual(migrated.vehicles, old.vehicles) // statuses are not rewritten
+  assert.deepEqual(migrated.tripEvents, [])
+  migrated.trips.forEach((trip, index) => assert.deepEqual(trip, {
+    ...old.trips[index], booking_id: null, started_at: null, completed_at: null, start_odometer_km: null, end_odometer_km: null,
+  }))
+  // The six approved bookings, none belonging to a trip, then the mock-confirmed one.
+  assert.deepEqual(migrated.bookings.map((b) => b.id), [4, 5, 6, 7, 8, 9, 10].map((n) => `demo-booking-${n}`))
+  assert.deepEqual(migrated.bookings.filter((b) => b.payment_confirmed_at).map((b) => b.id), [MOCK_CONFIRMED_BOOKING_ID])
+  assert.ok(migrated.bookings.every((b) => b.status !== 'assigned'))
+  // A second read changes nothing.
+  const saved = values.get(RECORDS_KEY)
+  createRecordsStore(store, seed).read()
+  assert.equal(values.get(RECORDS_KEY), saved)
+  // Putting the original back and migrating again gives the same result, with nothing duplicated.
+  values.set(RECORDS_KEY, raw)
+  assert.deepEqual(createRecordsStore(store, seed).read(), migrated)
+  assert.equal(values.get(RECORDS_KEY), saved)
+  assert.equal(values.get(V1_BACKUP_KEY), raw)
+})
+
+test('a migration that cannot finish leaves version 1 data as it was', () => {
+  const full = memory()
+  const raw = saveVersionOne(full.values)
+  full.fail.write = true
+  assert.throws(() => createRecordsStore(full.store, seed).read(), refuses('storage'))
+  assert.equal(full.values.get(RECORDS_KEY), raw)
+
+  // The backup fits but the new data does not.
+  const partial = memory()
+  const original = saveVersionOne(partial.values)
+  const store = { ...partial.store, setItem: (key: string, value: string) => {
+    if (key === RECORDS_KEY) throw new Error('QuotaExceededError')
+    partial.values.set(key, value)
+  } }
+  assert.throws(() => createRecordsStore(store, seed).read(), refuses('storage'))
+  assert.equal(partial.values.get(RECORDS_KEY), original)
+  assert.equal(partial.values.get(V1_BACKUP_KEY), original)
+
+  for (const data of [null, {}, { drivers: [], vehicles: [], trips: 'x' }, { drivers: [{}], vehicles: [], trips: [] }, { drivers: [], vehicles: [], trips: [null] }]) {
+    const damaged = memory()
+    const bad = saveVersionOne(damaged.values, data)
+    assert.throws(() => createRecordsStore(damaged.store, seed).read(), refuses('corrupt'), bad)
+    assert.equal(damaged.values.get(RECORDS_KEY), bad)
+    assert.equal(damaged.values.get(V1_BACKUP_KEY), undefined)
+  }
+})
+
+test('saved data without the mock-confirmed booking gets it once, and keeps everything else', () => {
+  const { store, values, fail } = memory()
+  const old = seed()
+  old.bookings = old.bookings.filter((b) => b.id !== MOCK_CONFIRMED_BOOKING_ID)
+  old.drivers[0].notes = 'edited by the user'
+  old.bookings[3].status = 'cancelled'
+  const raw = JSON.stringify({ schemaVersion: 2, data: old })
+  values.set(RECORDS_KEY, raw)
+
+  // Reading still works when the addition cannot be saved.
+  fail.write = true
+  assert.equal(createRecordsStore(store, seed).read().bookings.length, 10)
+  assert.equal(values.get(RECORDS_KEY), raw)
+  fail.write = false
+
+  const first = createRecordsStore(store, seed).read()
+  const saved = values.get(RECORDS_KEY)
+  for (let load = 0; load < 3; load += 1) createRecordsStore(store, seed).read()
+  assert.equal(values.get(RECORDS_KEY), saved)
+  assert.equal(first.bookings.filter((b) => b.id === MOCK_CONFIRMED_BOOKING_ID).length, 1)
+  assert.deepEqual({ ...first, bookings: first.bookings.filter((b) => b.id !== MOCK_CONFIRMED_BOOKING_ID) }, old)
+
+  // A booking already stored under that id is left as it is, even once assigned or changed.
+  const changed = envelope(values)
+  changed.data.bookings.find((b) => b.id === MOCK_CONFIRMED_BOOKING_ID)!.status = 'cancelled'
+  values.set(RECORDS_KEY, JSON.stringify(changed))
+  assert.deepEqual(createRecordsStore(store, seed).read(), changed.data)
+})
+
+test('inconsistent booking, trip or event links count as damaged', () => {
+  const accepted = (change: (records: ReturnType<typeof seed>) => void) => {
+    const records = seed()
+    change(records)
+    return isDemoRecords(records)
+  }
+  assert.equal(accepted((r) => { r.trips[1].booking_id = r.trips[0].booking_id }), false)
+  assert.equal(accepted((r) => { r.trips[0].booking_id = 'nothing' }), false)
+  assert.equal(accepted((r) => { r.bookings[0].status = 'new' }), false)
+  assert.equal(accepted((r) => { r.bookings[1].id = r.bookings[0].id }), false)
+  assert.equal(accepted((r) => { r.tripEvents[0].trip_id = 'nothing' }), false)
+  assert.equal(accepted((r) => { r.tripEvents[1].id = r.tripEvents[0].id }), false)
+  assert.equal(accepted((r) => { r.trips[0].start_odometer_km = -1 }), false)
 })
 
 test('storage failures are reported and leave saved data unchanged', async () => {

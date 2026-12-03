@@ -41,6 +41,10 @@ export const canContactDrivers = (role: Team9Role | null | undefined): boolean =
 export const canAuditFleet = (role: Team9Role | null | undefined): boolean =>
   can(role, 'fleet.read') && can(role, 'reports.read')
 
+/** Bookings and trips: dispatch manages them; the auditing role only reads. */
+export const canViewDispatch = (role: Team9Role | null | undefined): boolean =>
+  can(role, 'dispatch.manage') || canAuditFleet(role)
+
 export function canAny(role: Team9Role | null | undefined, permissions: readonly Permission[]): boolean {
   return permissions.some((permission) => can(role, permission))
 }

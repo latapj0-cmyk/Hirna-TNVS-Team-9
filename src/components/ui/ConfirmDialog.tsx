@@ -5,13 +5,15 @@ type Props = {
   title: string
   confirmLabel: string
   busy?: boolean
+  /** Rose for destructive actions (the default); slate for ordinary ones. */
+  tone?: 'danger' | 'primary'
   children: ReactNode
   onConfirm: () => void
   onCancel: () => void
 }
 
-/** Modal confirmation for destructive actions. The native dialog traps focus and closes on Escape. */
-export function ConfirmDialog({ title, confirmLabel, busy, children, onConfirm, onCancel }: Props) {
+/** Modal confirmation. The native dialog traps focus and closes on Escape. */
+export function ConfirmDialog({ title, confirmLabel, busy, tone = 'danger', children, onConfirm, onCancel }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const headingId = useId()
   useEffect(() => { dialog.current?.showModal() }, [])
@@ -23,7 +25,7 @@ export function ConfirmDialog({ title, confirmLabel, busy, children, onConfirm, 
       <div className="mt-4 flex justify-end gap-2">
         {/* Cancel comes first so it receives initial focus. */}
         <Button variant="secondary" onClick={onCancel}>Cancel</Button>
-        <Button className="!bg-rose-700 hover:!bg-rose-800" disabled={busy} onClick={onConfirm}>{confirmLabel}</Button>
+        <Button className={tone === 'danger' ? '!bg-rose-700 hover:!bg-rose-800' : ''} disabled={busy} onClick={onConfirm}>{confirmLabel}</Button>
       </div>
     </dialog>
   )

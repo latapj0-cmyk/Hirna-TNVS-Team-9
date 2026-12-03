@@ -150,7 +150,9 @@ test('Fleet Auditor: reads compliance information without driver contact details
   assert.deepEqual(queue.columns, ['Code', 'Name', 'LTO license valid until'])
   for (const row of queue.rows) assert.equal(row.cells.length, 3)
   assert.ok((await records!.vehicles.get('demo-vehicle-1'))?.checks.length)
-  for (const key of ['trips', 'bookings', 'low-stock', 'integrations'] as const) {
+  // Dispatch is read-only for the auditor.
+  for (const key of ['trips', 'bookings'] as const) assert.ok((await data.queues[key]()).columns.length)
+  for (const key of ['low-stock', 'integrations'] as const) {
     await assert.rejects(data.queues[key](), refuses('forbidden'))
     await assert.rejects(data.metrics[key](), refuses('forbidden'))
   }
@@ -181,7 +183,9 @@ test('navigation matches: the Store Keeper reaches Fleet only where record scree
   const keys = (role: Team9Role, records: boolean) => modulesFor(role, records).map((module) => module.key)
   assert.deepEqual(keys('store_keeper', true), ['dashboard', 'fleet', 'store-room'])
   assert.deepEqual(keys('store_keeper', false), ['dashboard', 'store-room'])
-  for (const role of ['administrator', 'operational_dispatcher', 'fleet_auditor'] as const) assert.deepEqual(keys(role, true), keys(role, false))
+  for (const role of ['administrator', 'operational_dispatcher'] as const) assert.deepEqual(keys(role, true), keys(role, false))
+  // The auditor reaches dispatch only where the records backend limits what that role receives.
+  assert.deepEqual(keys('fleet_auditor', true).filter((key) => !keys('fleet_auditor', false).includes(key)), ['dispatch'])
 })
 
 test('a grounded vehicle stays grounded for every role and through other edits', async () => {

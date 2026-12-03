@@ -1,5 +1,5 @@
 // Pieces used by both the driver and the vehicle screens.
-import { useState, type ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { useProfile } from '../../app/authContext.ts'
 import { useBackend } from '../../app/backend/backendContext.ts'
@@ -27,6 +27,8 @@ export function ResetDemoData({ onDone }: { onDone: () => void }) {
   const { records } = useBackend()
   const [asking, setAsking] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const sending = useRef(false)
   if (!records) return null
 
   return (
@@ -34,13 +36,18 @@ export function ResetDemoData({ onDone }: { onDone: () => void }) {
       <Button variant="secondary" onClick={() => { setError(null); setAsking(true) }}>Reset demo data</Button>
       {asking && (
         <ConfirmDialog
-          title="Reset demo data?" confirmLabel="Reset" onCancel={() => setAsking(false)}
-          onConfirm={() => void records.reset().then(
-            () => { setAsking(false); onDone() },
-            (cause: unknown) => setError(cause instanceof Error ? cause.message : 'The reset failed.'),
-          )}
+          title="Reset demo data?" confirmLabel="Reset" busy={busy} onCancel={() => setAsking(false)}
+          onConfirm={() => {
+            if (sending.current) return
+            sending.current = true
+            setBusy(true)
+            void records.reset().then(
+              () => { sending.current = false; setBusy(false); setAsking(false); onDone() },
+              (cause: unknown) => { sending.current = false; setBusy(false); setError(cause instanceof Error ? cause.message : 'The reset failed.') },
+            )
+          }}
         >
-          <p>All driver and vehicle changes saved in this browser are replaced by the starting demo records.</p>
+          <p>All changes saved in this browser to drivers, vehicles, bookings and trips, including trip history, are replaced by the starting demo records. This cannot be undone from the app.</p>
           {error && <p role="alert" className="mt-2 text-rose-800">{error}</p>}
         </ConfirmDialog>
       )}
@@ -71,7 +78,7 @@ export function NotFound({ what, to }: { what: string; to: string }) {
   return (
     <Card title={`${what} not found`}>
       <p className="text-sm text-slate-600">It may have been deleted.</p>
-      <Link to={to} className="mt-2 inline-block rounded text-sm font-medium text-blue-700 hover:underline">Back to the directory</Link>
+      <Link to={to} className="mt-2 inline-block rounded text-sm font-medium text-blue-700 hover:underline">{to === '/dispatch' ? 'Back to the dispatch board' : 'Back to the directory'}</Link>
     </Card>
   )
 }

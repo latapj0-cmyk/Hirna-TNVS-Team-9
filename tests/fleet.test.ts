@@ -80,7 +80,7 @@ test('the odometer only moves forward, and each increase is logged', async () =>
 
 test('an ordinary edit cannot release a grounded vehicle or change a trip-held status', async () => {
   const { vehicles } = setup()
-  for (const [id, status] of [['demo-vehicle-7', 'grounded'], ['demo-vehicle-4', 'on_trip']] as const) {
+  for (const [id, status] of [['demo-vehicle-7', 'grounded'], ['demo-vehicle-4', 'assigned'], ['demo-vehicle-5', 'on_trip']] as const) {
     const input = await stored(vehicles, id)
     for (const next of ['available', 'maintenance', 'inactive'] as const) {
       await assert.rejects(vehicles.update(id, { ...input, status: next }), refuses('invalid', 'status'))

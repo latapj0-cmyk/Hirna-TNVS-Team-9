@@ -4,22 +4,28 @@ import { PageHeader } from '../components/ui/PageHeader.tsx'
 import { StatusBadge } from '../components/ui/StatusBadge.tsx'
 import { Tabs } from '../components/ui/Tabs.tsx'
 import { QueuePanel } from '../features/dashboard/components/QueuePanel.tsx'
-import { findQueue, type QueueKey } from '../features/dashboard/queues.ts'
-import { can } from '../lib/permissions/permissions.ts'
+import { canOpenQueue, findQueue, type QueueKey } from '../features/dashboard/queues.ts'
 import { useProfile } from './authContext.ts'
 import { useBackend } from './backend/backendContext.ts'
 import type { AppModule } from './modules.ts'
 
+const RECORD_TABS: Partial<Record<string, readonly { to: string; label: string }[]>> = {
+  drivers: [{ to: '/drivers', label: 'Directory' }],
+  fleet: [{ to: '/fleet', label: 'Directory' }],
+  dispatch: [{ to: '/dispatch', label: 'Dispatch board' }, { to: '/dispatch/history', label: 'Trip history' }],
+}
+
 /** A module screen: its existing read-only queues, and an honest list of what is not built. */
 export function ModulePage({ module, queueKey }: { module: AppModule; queueKey?: QueueKey }) {
   const { role } = useProfile()
+  const records = useBackend().records !== null
   const queues = module.queues.flatMap((key) => {
     const queue = findQueue(key)
-    return queue && can(role, queue.permission) ? [queue] : []
+    return queue && canOpenQueue(role, queue, records) ? [queue] : []
   })
   const active = queues.find((queue) => queue.key === queueKey) ?? queues[0]
-  // Drivers and Fleet have their own record screens; their queues are extra views beside the directory.
-  const hasDirectory = useBackend().records !== null && (module.key === 'drivers' || module.key === 'fleet')
+  // Modules with their own record screens show the queues as extra views beside them.
+  const screens = records ? RECORD_TABS[module.key] : undefined
 
   return (
     <>
@@ -34,9 +40,9 @@ export function ModulePage({ module, queueKey }: { module: AppModule; queueKey?:
         action={<StatusBadge tone={active ? 'warn' : 'neutral'} label={active ? 'Partially available · read-only' : 'Not yet implemented'} />}
       />
 
-      {(hasDirectory || queues.length > 1) && (
+      {(screens || queues.length > 1) && (
         <Tabs label={`${module.label} views`} tabs={[
-          ...(hasDirectory ? [{ to: module.path, label: 'Directory', active: false }] : []),
+          ...(screens ?? []).map((tab) => ({ ...tab, active: false })),
           ...queues.map((queue) => ({ to: `/queues/${queue.key}`, label: queue.title, active: queue.key === active?.key })),
         ]} />
       )}
@@ -52,7 +58,7 @@ export function ModulePage({ module, queueKey }: { module: AppModule; queueKey?:
         </section>
       )}
 
-      {!hasDirectory && (
+      {!screens && (
         <Card title="Planned for this module" description="Not available yet" className="mt-4">
           <ul className="grid gap-2 sm:grid-cols-2">
             {module.planned.map((item) => (

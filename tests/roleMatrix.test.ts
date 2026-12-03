@@ -42,11 +42,23 @@ const VEHICLES: typeof DRIVERS = {
   addMaintenance: [[A], (b) => b.records.vehicles.addMaintenance('demo-vehicle-1', service)],
   remove: [[A], (b) => b.records.vehicles.remove('demo-vehicle-9')],
 }
+const DISPATCH: typeof DRIVERS = {
+  listBookings: [[A, D, F], (b) => b.records.dispatch.listBookings()],
+  getBooking: [[A, D, F], (b) => b.records.dispatch.getBooking('demo-booking-4')],
+  listTrips: [[A, D, F], (b) => b.records.dispatch.listTrips()],
+  getTrip: [[A, D, F], (b) => b.records.dispatch.getTrip('demo-trip-1')],
+  assignmentOptions: [[A, D], (b) => b.records.dispatch.assignmentOptions('demo-booking-4')],
+  assign: [[A, D], (b) => b.records.dispatch.assign('demo-booking-4', 'demo-driver-2', 'demo-vehicle-1')],
+  advance: [[A, D], (b) => b.records.dispatch.advance('demo-trip-1', 'arrived')],
+  close: [[A, D], (b) => b.records.dispatch.close('demo-trip-1', 'cancelled', 'Sample reason')],
+  complete: [[A, D], (b) => b.records.dispatch.complete('demo-trip-3', 99_999)],
+}
 const QUEUE_ROLES: Record<QueueKey, readonly Team9Role[]> = {
-  drivers: [A, D, F], vehicles: [A, D, F], trips: [A, D], bookings: [A, D], compliance: [A, D, F], 'low-stock': [A, S], integrations: [A],
+  drivers: [A, D, F], vehicles: [A, D, F], trips: [A, D, F], bookings: [A, D, F], compliance: [A, D, F], 'low-stock': [A, S], integrations: [A],
 }
 const LOADERS: typeof DRIVERS = {
   loadTrend: [[A, D, F], (b) => b.data.loadTrend('2026-11-01', TODAY)],
+  loadDispatchSummary: [[A, D, F], (b) => b.data.loadDispatchSummary!()],
   loadStockRisks: [[A, S], (b) => b.data.loadStockRisks()],
   loadMaintenanceMilestones: [[A, D, F], (b) => b.data.loadMaintenanceMilestones()],
   loadIntegrationHealth: [[A], (b) => b.data.loadIntegrationHealth()],
@@ -61,7 +73,8 @@ async function expect(role: Team9Role | null, allowed: readonly Team9Role[], cal
 
 test('the matrix covers every method the backend offers', () => {
   const { records, data } = signedIn(A)
-  assert.deepEqual(Object.keys(records).sort(), ['drivers', 'reset', 'vehicles'])
+  assert.deepEqual(Object.keys(records).sort(), ['dispatch', 'drivers', 'reset', 'vehicles'])
+  assert.deepEqual(Object.keys(records.dispatch).sort(), Object.keys(DISPATCH).sort())
   assert.deepEqual(Object.keys(records.drivers).sort(), Object.keys(DRIVERS).sort())
   assert.deepEqual(Object.keys(records.vehicles).sort(), Object.keys(VEHICLES).sort())
   assert.deepEqual(Object.keys(data).sort(), ['metrics', 'queues', ...Object.keys(LOADERS)].sort())
@@ -70,7 +83,7 @@ test('the matrix covers every method the backend offers', () => {
 
 for (const role of [...ROLES, null]) {
   test(`${role ?? 'signed out'}: repository, queue, dashboard and reset access`, async () => {
-    for (const [kind, methods] of [['drivers', DRIVERS], ['vehicles', VEHICLES], ['data', LOADERS]] as const) {
+    for (const [kind, methods] of [['drivers', DRIVERS], ['vehicles', VEHICLES], ['dispatch', DISPATCH], ['data', LOADERS]] as const) {
       for (const [name, [allowed, call]] of Object.entries(methods)) await expect(role, allowed, call, `${kind}.${name}`)
     }
     for (const [key, allowed] of Object.entries(QUEUE_ROLES) as [QueueKey, readonly Team9Role[]][]) {
@@ -86,7 +99,7 @@ test('navigation per role in mock mode', () => {
   assert.equal(keys(A).length, 10)
   assert.deepEqual(keys(D), ['dashboard', 'drivers', 'fleet', 'dispatch', 'fuel'])
   assert.deepEqual(keys(S), ['dashboard', 'fleet', 'store-room'])
-  assert.deepEqual(keys(F), ['dashboard', 'drivers', 'fleet', 'logs', 'reports'])
+  assert.deepEqual(keys(F), ['dashboard', 'drivers', 'fleet', 'dispatch', 'logs', 'reports'])
 })
 
 test('Fleet Auditor receives document status and history, without numbers, references or notes', async () => {
@@ -132,6 +145,7 @@ test('no method returns a restricted field to a limited role', async () => {
   const reads: ((b: Backend) => Promise<unknown>)[] = [
     ...['list', 'get'].map((name) => DRIVERS[name][1]),
     ...['list', 'get', 'serviceList', 'serviceGet'].map((name) => VEHICLES[name][1]),
+    ...['listBookings', 'getBooking', 'listTrips', 'getTrip', 'assignmentOptions'].map((name) => DISPATCH[name][1]),
     ...(Object.keys(QUEUE_ROLES) as QueueKey[]).map((key) => (b: Backend) => b.data.queues[key]()),
     ...Object.values(LOADERS).map(([, call]) => call),
   ]

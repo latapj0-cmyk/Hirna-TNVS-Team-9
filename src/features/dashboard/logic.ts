@@ -41,7 +41,8 @@ export function expiringDocuments(documents: readonly ComplianceDocument[], toda
     .sort((a, b) => a.validUntil.localeCompare(b.validUntil))
 }
 
-export type TrendPoint = { date: string; rides: number; revenue: number }
+/** `revenue` is null where no fare is ever settled, so there is no figure to show. */
+export type TrendPoint = { date: string; rides: number; revenue: number | null }
 
 export type TrendTrip = {
   status: TripStatus

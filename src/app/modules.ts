@@ -20,6 +20,8 @@ export type AppModule = {
   queues: readonly QueueKey[]
   /** Capabilities that are not built yet; shown to users as such. */
   planned: readonly string[]
+  /** What is still missing where record screens exist and replace `planned`. */
+  notBuilt?: readonly string[]
 }
 
 // UI visibility only; RLS enforces data access. The role lists follow the read/write policies in
@@ -45,8 +47,13 @@ export const MODULES: readonly AppModule[] = [
   {
     key: 'dispatch', path: '/dispatch', label: 'Dispatch & Trip Management', icon: 'route', group: 'Operations',
     description: "Active trips and today's bookings.",
-    access: { permission: 'dispatch.manage' }, queues: ['trips', 'bookings'],
+    access: { permission: 'dispatch.manage' }, recordsPermission: 'reports.read', queues: ['trips', 'bookings'],
     planned: ['Driver and vehicle assignment', 'Trip status updates and trip detail', 'Cash collection and meter readings', 'Dispatch activity history'],
+    notBuilt: [
+      'Reassigning a trip, or cancelling a booking that has no trip', 'Cash collection and meter readings',
+      'Fare settlement, driver wallets and earnings', 'Real payment confirmation and delivery to partner teams',
+      'GPS, maps and live updates', 'Activity log entries for dispatch actions',
+    ],
   },
   {
     key: 'wallet', path: '/wallet', label: 'Driver Wallet & Earnings', icon: 'wallet', group: 'Finance & Supply',

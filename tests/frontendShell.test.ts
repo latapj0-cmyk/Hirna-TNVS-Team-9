@@ -37,6 +37,14 @@ test('financial gaps are only listed for administrators', () => {
   }
 })
 
+test('dispatch monitoring stops being a gap only where local records supply it', () => {
+  const listed = (role: Team9Role, records: boolean) => dashboardGaps(role, records).some((gap) => gap.area === 'Dispatch monitoring')
+  for (const role of ROLES) {
+    assert.equal(listed(role, true), false)
+    assert.equal(listed(role, false), role === 'administrator' || role === 'operational_dispatcher')
+  }
+})
+
 test('table search, filter and paging', () => {
   const rows = [{ id: '1', cells: ['ABC 1234', 'Expired'] }, { id: '2', cells: ['XYZ 9876', 'Expiring'] }]
   assert.equal(filterColumnIndex(['Plate', 'State']), 1)
