@@ -7,6 +7,7 @@ import type { QueueKey } from '../../features/dashboard/queues.ts'
 import type { QueueTable } from '../../features/dashboard/queueTables.ts'
 import type { DriverRepository } from '../../features/drivers/types.ts'
 import type { VehicleRepository } from '../../features/fleet/types.ts'
+import type { WalletRepository } from '../../features/wallet/types.ts'
 import type { IntegrationStatus, Team9Role, TeamCode } from '../../types/database.ts'
 import type { Profile } from '../../types/domain.ts'
 import type { AppMode } from './appMode.ts'
@@ -36,11 +37,12 @@ export type DashboardData = {
   loadIntegrationHealth: () => Promise<IntegrationHealthRow[]>
 }
 
-/** Driver, vehicle and dispatch records that can be browsed and, by permitted roles, changed. */
+/** Driver, vehicle and dispatch records that can be browsed and, by permitted roles, changed. The wallet views are read-only. */
 export type Records = {
   drivers: DriverRepository
   vehicles: VehicleRepository
   dispatch: DispatchRepository
+  wallet: WalletRepository
   /** Restores the demo records to their starting state. */
   reset: () => Promise<void>
 }

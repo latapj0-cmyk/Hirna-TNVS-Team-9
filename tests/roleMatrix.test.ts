@@ -53,6 +53,9 @@ const DISPATCH: typeof DRIVERS = {
   close: [[A, D], (b) => b.records.dispatch.close('demo-trip-1', 'cancelled', 'Sample reason')],
   complete: [[A, D], (b) => b.records.dispatch.complete('demo-trip-3', 99_999)],
 }
+const WALLET: typeof DRIVERS = {
+  listCompletedTrips: [[A], (b) => b.records.wallet.listCompletedTrips()],
+}
 const QUEUE_ROLES: Record<QueueKey, readonly Team9Role[]> = {
   drivers: [A, D, F], vehicles: [A, D, F], trips: [A, D, F], bookings: [A, D, F], compliance: [A, D, F], 'low-stock': [A, S], integrations: [A],
 }
@@ -73,7 +76,8 @@ async function expect(role: Team9Role | null, allowed: readonly Team9Role[], cal
 
 test('the matrix covers every method the backend offers', () => {
   const { records, data } = signedIn(A)
-  assert.deepEqual(Object.keys(records).sort(), ['dispatch', 'drivers', 'reset', 'vehicles'])
+  assert.deepEqual(Object.keys(records).sort(), ['dispatch', 'drivers', 'reset', 'vehicles', 'wallet'])
+  assert.deepEqual(Object.keys(records.wallet).sort(), Object.keys(WALLET).sort())
   assert.deepEqual(Object.keys(records.dispatch).sort(), Object.keys(DISPATCH).sort())
   assert.deepEqual(Object.keys(records.drivers).sort(), Object.keys(DRIVERS).sort())
   assert.deepEqual(Object.keys(records.vehicles).sort(), Object.keys(VEHICLES).sort())
@@ -83,7 +87,7 @@ test('the matrix covers every method the backend offers', () => {
 
 for (const role of [...ROLES, null]) {
   test(`${role ?? 'signed out'}: repository, queue, dashboard and reset access`, async () => {
-    for (const [kind, methods] of [['drivers', DRIVERS], ['vehicles', VEHICLES], ['dispatch', DISPATCH], ['data', LOADERS]] as const) {
+    for (const [kind, methods] of [['drivers', DRIVERS], ['vehicles', VEHICLES], ['dispatch', DISPATCH], ['wallet', WALLET], ['data', LOADERS]] as const) {
       for (const [name, [allowed, call]] of Object.entries(methods)) await expect(role, allowed, call, `${kind}.${name}`)
     }
     for (const [key, allowed] of Object.entries(QUEUE_ROLES) as [QueueKey, readonly Team9Role[]][]) {
@@ -147,6 +151,7 @@ test('no method returns a restricted field to a limited role', async () => {
     ...['list', 'get', 'serviceList', 'serviceGet'].map((name) => VEHICLES[name][1]),
     ...['listBookings', 'getBooking', 'listTrips', 'getTrip', 'assignmentOptions'].map((name) => DISPATCH[name][1]),
     ...(Object.keys(QUEUE_ROLES) as QueueKey[]).map((key) => (b: Backend) => b.data.queues[key]()),
+    ...Object.values(WALLET).map(([, call]) => call),
     ...Object.values(LOADERS).map(([, call]) => call),
   ]
   for (const role of [D, S, F] as const) {

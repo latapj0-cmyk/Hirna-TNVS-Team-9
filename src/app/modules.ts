@@ -60,6 +60,14 @@ export const MODULES: readonly AppModule[] = [
     description: 'Driver wallet balances, earnings and settlements.',
     access: { roles: ['administrator'] }, queues: [],
     planned: ['Earned Payout Balance and Prepaid Load per driver', 'Earnings and wallet ledger history', 'Settlement status per completed trip', 'Payout requests to Team 5'],
+    notBuilt: [
+      'Driver wallets, Earned Payout Balance and Prepaid Load Balance',
+      'Settlement, driver shares, platform fees and earnings',
+      'Cash collection and real payment confirmation',
+      'Top-ups, adjustments, refunds and reversals',
+      'Payout requests and approvals',
+      'Delivery to Team 5 and its acknowledgements',
+    ],
   },
   {
     key: 'fuel', path: '/fuel', label: 'Fuel & Consumables', icon: 'fuel', group: 'Finance & Supply',

@@ -1,4 +1,4 @@
-// Driver, vehicle and dispatch repositories over browser storage. Every call re-reads storage, so tabs and the
+// Driver, vehicle, dispatch and wallet repositories over browser storage. Every call re-reads storage, so tabs and the
 // dashboard see the same records. Role checks here are demo behaviour only, not security.
 import { driverEligibility, needsReview, normalizeDriver, validateDriver } from '../../../features/drivers/rules.ts'
 import type { Driver, DriverInput, DriverRepository, DriverView } from '../../../features/drivers/types.ts'
@@ -13,6 +13,7 @@ import type { Records } from '../types.ts'
 import { createDispatch } from './dispatchRepository.ts'
 import { find, newId } from './shared.ts'
 import { isOpenTrip, type DemoRecords, type RecordsStore } from './storage.ts'
+import { createWallet } from './walletRepository.ts'
 
 const invalid = (fields: Record<string, string>) => {
   if (Object.keys(fields).length > 0) throw new RecordsError('invalid', 'Correct the highlighted fields.', fields)
@@ -214,6 +215,7 @@ export function createRecords(
     drivers,
     vehicles,
     dispatch: createDispatch(store, currentRole, now),
+    wallet: createWallet(store, currentRole),
     // A reset replaces every saved record, so only the administrator may run it, damaged data included.
     async reset() {
       if (currentRole() !== 'administrator') throw new RecordsError('forbidden', 'Only the administrator can reset the demo data.')

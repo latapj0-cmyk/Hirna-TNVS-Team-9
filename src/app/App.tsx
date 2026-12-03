@@ -14,6 +14,8 @@ import { FleetPage } from '../features/fleet/FleetPage.tsx'
 import { ServiceFleetPage, ServiceVehiclePage } from '../features/fleet/ServicePages.tsx'
 import { VehicleFormPage } from '../features/fleet/VehicleFormPage.tsx'
 import { VehicleProfilePage } from '../features/fleet/VehicleProfilePage.tsx'
+import { SettlementMonitorPage } from '../features/wallet/SettlementMonitorPage.tsx'
+import { WalletPage } from '../features/wallet/WalletPage.tsx'
 import { AppShell } from './AppShell.tsx'
 import { AuthProvider } from './AuthProvider.tsx'
 import { useBackend } from './backend/backendContext.ts'
@@ -26,7 +28,7 @@ export function App() {
   const { records } = useBackend()
   // Modules with record screens replace the read-only page when the backend has repositories.
   const screens: Partial<Record<string, ReactNode>> = records
-    ? { drivers: <DriversPage />, fleet: <ByFleetAccess operational={<FleetPage />} service={<ServiceFleetPage />} />, dispatch: <DispatchPage /> }
+    ? { drivers: <DriversPage />, fleet: <ByFleetAccess operational={<FleetPage />} service={<ServiceFleetPage />} />, dispatch: <DispatchPage />, wallet: <WalletPage /> }
     : {}
   const guarded = (key: 'drivers' | 'fleet' | 'dispatch', screen: ReactNode, manage = false) => (
     <RequireModule module={moduleByKey(key) as AppModule}>
@@ -56,6 +58,7 @@ export function App() {
                   <Route path="/dispatch/history" element={guarded('dispatch', <TripHistoryPage />)} />
                   <Route path="/dispatch/bookings/:id" element={guarded('dispatch', <BookingPage />)} />
                   <Route path="/dispatch/trips/:id" element={guarded('dispatch', <TripPage />)} />
+                  <Route path="/wallet/settlements" element={<RequireModule module={moduleByKey('wallet') as AppModule}><SettlementMonitorPage /></RequireModule>} />
                 </>
               )}
               <Route path="/queues/:queueKey" element={<QueuePage />} />

@@ -13,7 +13,9 @@ export function dashboardGaps(role: Team9Role, records = false): Gap[] {
     { area: 'Fleet readiness', detail: 'Vehicles under maintenance, grounded vehicles and readiness summary', show: can(role, 'fleet.read') },
     { area: 'Dispatch monitoring', detail: 'Pending assignments, completed-trip counts and dispatch activity', show: !records && can(role, 'dispatch.manage') },
     { area: 'Requisitions', detail: 'Requisitions and purchase orders awaiting action', show: can(role, 'requisitions.manage') },
-    { area: 'Financial overview', detail: 'Driver earnings, pending settlements and wallet summaries', show: role === 'administrator' },
+    { area: 'Financial overview', detail: records
+      ? 'Driver earnings, settlement and wallet figures. The wallet module only lists completed trips, none of them settled'
+      : 'Driver earnings, pending settlements and wallet summaries', show: role === 'administrator' },
     { area: 'Recent activity', detail: 'Driver, vehicle, maintenance and system events', show: can(role, 'activity_logs.read') },
   ]
   return gaps.filter((gap) => gap.show).map(({ area, detail }) => ({ area, detail }))

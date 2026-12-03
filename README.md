@@ -16,7 +16,8 @@ In mock mode:
 - A **DEMO MODE** badge is shown on every screen.
 - All records are fictional (`src/app/backend/mock/`).
 - Drivers and vehicles can be browsed and, as administrator, changed. Bookings and trips can be worked
-  by the administrator and the dispatcher. The other modules are read-only or not built.
+  by the administrator and the dispatcher. The administrator has a read-only wallet prototype. The other
+  modules are read-only or not built.
 - The Supabase client module is never loaded, and the Supabase URL and key are blanked out of the app.
 - Demo sign-in is not security. Anyone can pick any role, and every rule below runs in the browser only.
 
@@ -42,6 +43,56 @@ In mock mode:
 - A driver or vehicle that stops meeting a requirement during a trip raises a review warning. The trip is
   not changed.
 - The quoted fare is shown read-only. No passenger name, contact detail or reference is stored.
+
+### Driver Wallet & Earnings (mock mode, read-only prototype)
+
+| Screen | Path |
+|---|---|
+| Wallet overview | `/wallet` |
+| Settlement monitor: completed trips | `/wallet/settlements` |
+
+Only the **Fleet Administrator** may open these screens or call the wallet repository. There is no driver
+portal: drivers are records and cannot sign in.
+
+**What is written.** The wallet screens do not create or modify financial records. They read through the
+shared storage layer, so the first read may initialize the demo data, or upgrade existing demo data:
+version 1 data is backed up first, and data saved before the mock-confirmed booking existed gets that
+booking once. Once current demo data exists, opening and using the wallet screens does not modify it.
+
+**Completed is not settled.** Completion ends the ride. Settlement, which is not implemented, is the step
+that would post money. The settlement monitor therefore shows every completed trip as not settled. The
+figures are kept apart:
+
+| Figure | In this demo |
+|---|---|
+| Quoted fare | The booking's quote. Shown where a booking is linked |
+| Final fare | Not determined |
+| Collected payment | None recorded. The mock confirmation on `demo-booking-10` is not a payment |
+| Settled earnings, driver share, platform fee | Not calculated |
+
+A trip without a linked booking (the starting history and migrated records) shows its payment method and
+quoted fare as not recorded. Nothing is reconstructed.
+
+A driver wallet would have two separate balances, which must never be merged. Neither is implemented:
+
+- **Earned Payout Balance:** would hold money owed to the driver from settled GCash, card or Maya trips.
+- **Prepaid Load Balance:** would hold load kept with the platform, from which commission on cash trips
+  would be taken at settlement.
+
+No wallet exists in mock storage, so both show "No balance on record", which is not zero. The sample
+balances and share rates in `schema.sql` are not copied or used: no percentage is an approved policy.
+
+**Missing:** wallets and balances, settlement, driver shares and fees, earnings, ledger history, cash
+collection, payment confirmation, top-ups, adjustments, refunds, reversals and payouts.
+
+**Team 5 dependencies** (not connected): delivery of `trip.settlement.posted`, `driver.payout.requested`,
+the acknowledgement format, the payout process and reconciliation. See
+[docs/integration-architecture.md](docs/integration-architecture.md).
+
+**Undecided:** driver share rates; the fare source in the app; who records cash; opening load and low-load
+handling; top-ups; whether manual adjustments are allowed at all (CLAUDE.md says wallets change only through
+verified settlement); refunds and reversals; cancellation and no-show money; payout approval, timing and
+failures; suspended or inactive drivers; wrong cash records and shortages; auditor access to financial data.
 
 ### Dashboard figures (mock mode)
 
@@ -85,12 +136,12 @@ anyone using the browser can read and edit it.
 
 Applied to navigation, routes, screens and repositories (not security):
 
-| Role | Drivers | Vehicles | Dispatch |
-|---|---|---|---|
-| Fleet Administrator | Everything | Everything | Everything, and reset |
-| Operational Dispatcher | Read-only operational view with mobile number | Read-only operational view | Assign, change status, cancel, no-show, complete |
-| Fleet Auditor | Read-only, no contact details | Read-only, plus document status and expiry, maintenance and odometer history | Read-only, restricted (below) |
-| Store Keeper | None | Identification, status, odometer and service history only | None, including dashboard figures |
+| Role | Drivers | Vehicles | Dispatch | Wallet |
+|---|---|---|---|---|
+| Fleet Administrator | Everything | Everything | Everything, and reset | Read-only prototype |
+| Operational Dispatcher | Read-only operational view with mobile number | Read-only operational view | Assign, change status, cancel, no-show, complete | None |
+| Fleet Auditor | Read-only, no contact details | Read-only, plus document status and expiry, maintenance and odometer history | Read-only, restricted (below) | None |
+| Store Keeper | None | Identification, status, odometer and service history only | None, including dashboard figures | None |
 
 The Fleet Auditor's dispatch screens, queues and dashboard **never include** passenger information,
 quoted fare, payment method, payment state, payment hold reasons, cancellation or no-show reasons, or any
@@ -124,7 +175,8 @@ the hosted project. See [docs/database-contracts.md](docs/database-contracts.md)
 ### Not implemented
 
 - Reassigning a trip, or cancelling a booking that has no trip.
-- Cash collection, meter readings, fare adjustment, settlement, wallets, earnings and fare splitting.
+- Cash collection, meter readings, fare adjustment, settlement, wallet balances and transactions, earnings,
+  fare splitting and payouts. The wallet screens are read-only (above).
 - Real payment confirmation, and any call to Team 5, Team 6 or Team 10.
 - GPS, maps and realtime updates.
 - Activity log entries for dispatch actions, and trip lists on driver and vehicle profiles.
