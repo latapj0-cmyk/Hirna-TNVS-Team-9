@@ -1,11 +1,11 @@
 import { Link } from 'react-router'
+import { useBackend } from '../../../app/backend/backendContext.ts'
 import { Card } from '../../../components/ui/Card.tsx'
 import { EmptyState, ErrorState, Loading } from '../../../components/ui/StateViews.tsx'
 import { StatusBadge, type Tone } from '../../../components/ui/StatusBadge.tsx'
 import { useAsync } from '../../../hooks/useAsync.ts'
 import type { IntegrationStatus } from '../../../types/database.ts'
 import { humanize } from '../../../utils/format.ts'
-import { loadIntegrationHealth } from '../services/analyticsService.ts'
 
 const TONES: Record<IntegrationStatus, Tone> = {
   queued: 'warn', processing: 'neutral', received: 'neutral', succeeded: 'good', retrying: 'warn', failed: 'bad', dead_letter: 'bad',
@@ -14,6 +14,7 @@ const ALWAYS_SHOWN: readonly IntegrationStatus[] = ['queued', 'succeeded', 'retr
 const TEAMS = { team5: 'Team 5 · Finance', team6: 'Team 6 · Supply Chain', team10: 'Team 10 · Booking' } as const
 
 export function IntegrationHealth({ refreshToken }: { refreshToken: number }) {
+  const { loadIntegrationHealth } = useBackend().data
   const { data, error, loading, reload } = useAsync('integration-health', loadIntegrationHealth, refreshToken)
 
   return (

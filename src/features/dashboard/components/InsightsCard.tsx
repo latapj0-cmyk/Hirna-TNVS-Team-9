@@ -1,4 +1,5 @@
 import { Link } from 'react-router'
+import { useBackend } from '../../../app/backend/backendContext.ts'
 import { Can } from '../../../app/guards.tsx'
 import { Card } from '../../../components/ui/Card.tsx'
 import { EmptyState, ErrorState, Loading } from '../../../components/ui/StateViews.tsx'
@@ -6,7 +7,6 @@ import { StatusBadge, type Tone } from '../../../components/ui/StatusBadge.tsx'
 import { useAsync } from '../../../hooks/useAsync.ts'
 import { formatNumber } from '../../../utils/format.ts'
 import { MIN_ISSUE_RECORDS, STOCK_LOOKBACK_DAYS, STOCK_WARNING_DAYS, type StockRisk } from '../logic.ts'
-import { loadStockRisks } from '../services/analyticsService.ts'
 import { MaintenanceMilestones } from './MaintenanceMilestones.tsx'
 
 const LEVELS: Record<StockRisk['level'], { tone: Tone; label: string }> = {
@@ -17,6 +17,7 @@ const LEVELS: Record<StockRisk['level'], { tone: Tone; label: string }> = {
 }
 
 function StockOutRisk({ refreshToken }: { refreshToken: number }) {
+  const { loadStockRisks } = useBackend().data
   const { data, error, loading, reload } = useAsync('stock-risk', loadStockRisks, refreshToken)
   const flagged = data?.filter((risk) => risk.level !== 'ok') ?? []
 

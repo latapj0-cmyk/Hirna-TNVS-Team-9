@@ -2,6 +2,7 @@ import { useState, type Ref } from 'react'
 import { useLocation } from 'react-router'
 import { Icon } from '../components/ui/Icon.tsx'
 import { formatDate, manilaDate } from '../utils/datetime.ts'
+import { DemoBadge } from './DemoBadge.tsx'
 import { moduleForPath, moduleLabel } from './modules.ts'
 import type { Team9Role } from '../types/database.ts'
 
@@ -23,10 +24,13 @@ export function Topbar({ role, open, menuRef, onMenu }: Props) {
           <span className="font-semibold text-slate-900">{module ? moduleLabel(module, role) : 'Hirna Fleet & Dispatch'}</span>
         </p>
       </div>
-      <p className="hidden shrink-0 items-center gap-1.5 text-xs text-slate-600 md:flex">
-        <Icon name="calendar" className="size-3.5 text-slate-400" />
-        {today} · Asia/Manila
-      </p>
+      <div className="flex shrink-0 items-center gap-3">
+        <DemoBadge />
+        <p className="hidden items-center gap-1.5 text-xs text-slate-600 md:flex">
+          <Icon name="calendar" className="size-3.5 text-slate-400" />
+          {today} · Asia/Manila
+        </p>
+      </div>
     </header>
   )
 }

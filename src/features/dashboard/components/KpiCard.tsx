@@ -1,14 +1,15 @@
 import { Link } from 'react-router'
+import { useBackend } from '../../../app/backend/backendContext.ts'
 import { Button } from '../../../components/ui/Button.tsx'
 import { Icon } from '../../../components/ui/Icon.tsx'
 import { useAsync } from '../../../hooks/useAsync.ts'
 import { formatNumber } from '../../../utils/format.ts'
 import { QUEUE_ICONS } from '../queueIcons.ts'
 import type { Queue } from '../queues.ts'
-import { METRIC_LOADERS } from '../services/metricsService.ts'
 
 export function KpiCard({ queue, refreshToken }: { queue: Queue; refreshToken: number }) {
-  const { data, error, loading, reload } = useAsync(queue.key, METRIC_LOADERS[queue.key], refreshToken)
+  const { metrics } = useBackend().data
+  const { data, error, loading, reload } = useAsync(queue.key, metrics[queue.key], refreshToken)
 
   return (
     <div className="flex flex-col rounded-xl border border-slate-200 bg-white shadow-card transition-colors hover:border-slate-300">

@@ -1,16 +1,17 @@
 import { useState } from 'react'
+import { useBackend } from '../../../app/backend/backendContext.ts'
 import { Card } from '../../../components/ui/Card.tsx'
 import { TextField } from '../../../components/ui/Field.tsx'
 import { EmptyState, ErrorState, Loading } from '../../../components/ui/StateViews.tsx'
 import { useAsync } from '../../../hooks/useAsync.ts'
 import { addDays, formatDate, manilaDate } from '../../../utils/datetime.ts'
 import { formatNumber, formatPhp } from '../../../utils/format.ts'
-import { loadTrend } from '../services/analyticsService.ts'
 import { BarChart } from './BarChart.tsx'
 
 const MAX_DAYS = 366
 
 export function TrendCard({ refreshToken }: { refreshToken: number }) {
+  const { loadTrend } = useBackend().data
   const [to, setTo] = useState(() => manilaDate(new Date()))
   const [from, setFrom] = useState(() => addDays(manilaDate(new Date()), -29))
   const valid = from !== '' && to !== '' && from <= to && addDays(from, MAX_DAYS) > to

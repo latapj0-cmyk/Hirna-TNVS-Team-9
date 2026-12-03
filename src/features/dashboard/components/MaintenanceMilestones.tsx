@@ -1,9 +1,9 @@
+import { useBackend } from '../../../app/backend/backendContext.ts'
 import { EmptyState, ErrorState, Loading } from '../../../components/ui/StateViews.tsx'
 import { StatusBadge, type Tone } from '../../../components/ui/StatusBadge.tsx'
 import { useAsync } from '../../../hooks/useAsync.ts'
 import { formatNumber } from '../../../utils/format.ts'
 import type { Milestone } from '../maintenance.ts'
-import { loadMaintenanceMilestones } from '../services/analyticsService.ts'
 
 const STATUSES: Record<Milestone['status'], { tone: Tone; label: string }> = {
   overdue: { tone: 'bad', label: 'Overdue' },
@@ -22,6 +22,7 @@ function detail(item: Milestone): string {
 }
 
 export function MaintenanceMilestones({ refreshToken }: { refreshToken: number }) {
+  const { loadMaintenanceMilestones } = useBackend().data
   const { data, error, loading, reload } = useAsync('maintenance', loadMaintenanceMilestones, refreshToken)
 
   return (

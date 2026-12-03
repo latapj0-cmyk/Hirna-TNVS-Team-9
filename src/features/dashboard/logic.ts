@@ -1,11 +1,17 @@
 import type { DocumentType, IntegrationStatus, TeamCode, TripStatus } from '../../types/database.ts'
-import { addDays, manilaDate } from '../../utils/datetime.ts'
+import { addDays, manilaDate, manilaDayStartIso } from '../../utils/datetime.ts'
 
 export const ACTIVE_TRIP_STATUSES: readonly TripStatus[] = ['assigned', 'driver_en_route', 'arrived', 'passenger_onboard', 'in_progress']
 export const UNRESOLVED_INTEGRATION_STATUSES: readonly IntegrationStatus[] = ['queued', 'retrying', 'failed', 'dead_letter']
 export const INTEGRATION_STATUSES: readonly IntegrationStatus[] = ['queued', 'processing', 'received', 'succeeded', 'retrying', 'failed', 'dead_letter']
 export const PARTNER_TEAMS: readonly Exclude<TeamCode, 'team9'>[] = ['team5', 'team6', 'team10']
 export const EXPIRY_WINDOW_DAYS = 30
+
+/** Start and end of today in Manila, as UTC instants. */
+export function todayRange() {
+  const today = manilaDate(new Date())
+  return { from: manilaDayStartIso(today), to: manilaDayStartIso(addDays(today, 1)) }
+}
 
 export const isLowStock = (item: { quantity_on_hand: number; reorder_threshold: number }): boolean =>
   item.quantity_on_hand <= item.reorder_threshold

@@ -5,6 +5,7 @@ import { Card } from '../components/ui/Card.tsx'
 import { ErrorState, Loading } from '../components/ui/StateViews.tsx'
 import { can, type Permission } from '../lib/permissions/permissions.ts'
 import { useAuth, useProfile } from './authContext.ts'
+import { DemoBadge } from './DemoBadge.tsx'
 import { canOpen, type AppModule } from './modules.ts'
 
 export function RequireAuth() {
@@ -16,7 +17,7 @@ export function RequireAuth() {
 
   return (
     <main className="mx-auto flex min-h-dvh max-w-md flex-col justify-center p-6">
-      <p className="mb-3 text-sm font-bold text-hirna-crimson">Hirna Fleet &amp; Dispatch</p>
+      <p className="mb-3 flex items-center justify-between gap-2 text-sm font-bold text-hirna-crimson">Hirna Fleet &amp; Dispatch<DemoBadge /></p>
       <Card>
         {state.status === 'loading' && <Loading label="Checking your session…" />}
         {state.status === 'error' && <ErrorState message={state.message} onRetry={retryProfile} />}

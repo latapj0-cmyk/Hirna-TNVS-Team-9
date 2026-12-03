@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react'
+import { useBackend } from '../../../app/backend/backendContext.ts'
 import { Button } from '../../../components/ui/Button.tsx'
 import { DataTable } from '../../../components/ui/DataTable.tsx'
 import { Icon } from '../../../components/ui/Icon.tsx'
@@ -6,7 +7,6 @@ import { EmptyState, ErrorState, Loading } from '../../../components/ui/StateVie
 import { StatusBadge } from '../../../components/ui/StatusBadge.tsx'
 import { useAsync } from '../../../hooks/useAsync.ts'
 import type { Queue } from '../queues.ts'
-import { QUEUE_LOADERS } from '../services/queueService.ts'
 import { cellTone } from '../tones.ts'
 import { RecordInspector } from './RecordInspector.tsx'
 
@@ -15,7 +15,8 @@ const renderCell = (column: string, value: string) =>
 
 /** One read-only queue: searchable table (65%) beside a record summary (35%). */
 export function QueuePanel({ queue }: { queue: Queue }) {
-  const { data, error, loading, reload } = useAsync(queue.key, QUEUE_LOADERS[queue.key])
+  const { queues } = useBackend().data
+  const { data, error, loading, reload } = useAsync(queue.key, queues[queue.key])
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const inspector = useRef<HTMLDivElement>(null)
   const selected = data?.rows.find((row) => row.id === selectedId)

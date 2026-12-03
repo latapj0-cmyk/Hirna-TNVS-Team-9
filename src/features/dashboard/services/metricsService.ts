@@ -1,7 +1,7 @@
 import { supabase } from '../../../lib/supabase/client.ts'
 import { fetchAll } from '../../../lib/supabase/fetchAll.ts'
-import { addDays, manilaDate, manilaDayStartIso } from '../../../utils/datetime.ts'
-import { ACTIVE_TRIP_STATUSES, expiringDocuments, isLowStock, UNRESOLVED_INTEGRATION_STATUSES, type ComplianceDocument, type ExpiringDocument } from '../logic.ts'
+import { manilaDate } from '../../../utils/datetime.ts'
+import { ACTIVE_TRIP_STATUSES, expiringDocuments, isLowStock, todayRange, UNRESOLVED_INTEGRATION_STATUSES, type ComplianceDocument, type ExpiringDocument } from '../logic.ts'
 import type { QueueKey } from '../queues.ts'
 
 type CountResult = { count: number | null; error: { message: string } | null; status: number }
@@ -10,11 +10,6 @@ export function readCount({ count, error, status }: CountResult): number {
   // HEAD requests can fail with an empty message, so fall back to the HTTP status.
   if (error || count === null) throw new Error(error?.message || `Request failed (HTTP ${status})`)
   return count
-}
-
-export function todayRange() {
-  const today = manilaDate(new Date())
-  return { from: manilaDayStartIso(today), to: manilaDayStartIso(addDays(today, 1)) }
 }
 
 const HEAD = { count: 'exact', head: true } as const

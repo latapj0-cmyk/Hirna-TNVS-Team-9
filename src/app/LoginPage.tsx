@@ -3,7 +3,10 @@ import { Navigate, useLocation } from 'react-router'
 import { Button } from '../components/ui/Button.tsx'
 import { TextField } from '../components/ui/Field.tsx'
 import { Icon } from '../components/ui/Icon.tsx'
+import { ROLE_LABELS } from '../lib/permissions/permissions.ts'
 import { useAuth } from './authContext.ts'
+import { useBackend } from './backend/backendContext.ts'
+import { DemoBadge } from './DemoBadge.tsx'
 import { clearTimeoutNotice, hasTimeoutNotice } from './timeoutNotice.ts'
 
 function returnPath(state: unknown): string {
@@ -13,6 +16,8 @@ function returnPath(state: unknown): string {
 
 export function LoginPage() {
   const { state, signIn } = useAuth()
+  const { demoAccounts } = useBackend()
+  const demo = demoAccounts.length > 0
   const location = useLocation()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -26,17 +31,21 @@ export function LoginPage() {
     return <Navigate to={returnPath(location.state)} replace />
   }
 
-  async function submit(event: FormEvent) {
-    event.preventDefault()
+  async function attempt(account: string, secret: string) {
     setBusy(true)
     setError(null)
     try {
-      setError(await signIn(email.trim(), password))
+      setError(await signIn(account, secret))
     } catch {
       setError('Sign-in failed. Check your connection and try again.')
     } finally {
       setBusy(false)
     }
+  }
+
+  function submit(event: FormEvent) {
+    event.preventDefault()
+    void attempt(email.trim(), password)
   }
 
   return (
@@ -63,20 +72,39 @@ export function LoginPage() {
 
       <div className="flex justify-center p-6 lg:items-center">
         <div className="h-fit w-full max-w-sm rounded-xl border border-slate-200 bg-white p-6 shadow-card">
-          <h1 className="text-xl font-semibold tracking-tight">Sign in</h1>
-          <p className="mt-1 mb-4 text-sm text-slate-500">Use your Team 9 account.</p>
+          <div className="flex items-center justify-between gap-2">
+            <h1 className="text-xl font-semibold tracking-tight">Sign in</h1>
+            <DemoBadge />
+          </div>
+          <p className="mt-1 mb-4 text-sm text-slate-500">
+            {demo ? 'Choose a demo role. Accounts and records are fictional and nothing connects to Supabase.' : 'Use your Team 9 account.'}
+          </p>
           {timedOut && (
             <p role="status" className="mb-4 flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
               <Icon name="clock" />
               Session expired due to inactivity
             </p>
           )}
-          <form onSubmit={(event) => void submit(event)} className="space-y-4">
-            <TextField label="Email" type="email" required autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} />
-            <TextField label="Password" type="password" required autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
-            {error && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{error}</p>}
-            <Button type="submit" disabled={busy} className="w-full">{busy ? 'Signing in…' : 'Sign in'}</Button>
-          </form>
+          {demo ? (
+            <ul className="space-y-2">
+              {demoAccounts.map((account) => (
+                <li key={account.role}>
+                  <Button variant="secondary" disabled={busy} className="w-full flex-col !items-start !gap-0 py-2" onClick={() => void attempt(account.email, '')}>
+                    <span className="font-semibold">{ROLE_LABELS[account.role]}</span>
+                    <span className="text-xs font-normal text-slate-500">{account.fullName} (fictional)</span>
+                  </Button>
+                </li>
+              ))}
+              {error && <li role="alert" className="text-sm text-rose-800">{error}</li>}
+            </ul>
+          ) : (
+            <form onSubmit={submit} className="space-y-4">
+              <TextField label="Email" type="email" required autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} />
+              <TextField label="Password" type="password" required autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+              {error && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{error}</p>}
+              <Button type="submit" disabled={busy} className="w-full">{busy ? 'Signing in…' : 'Sign in'}</Button>
+            </form>
+          )}
         </div>
       </div>
     </main>
