@@ -1,6 +1,7 @@
 import type { Ref } from 'react'
 import { Link, useLocation } from 'react-router'
 import { Icon } from '../components/ui/Icon.tsx'
+import { useBackend } from './backend/backendContext.ts'
 import { ROLE_LABELS } from '../lib/permissions/permissions.ts'
 import type { Profile } from '../types/domain.ts'
 import { moduleForPath, moduleLabel, modulesFor, type ModuleGroup } from './modules.ts'
@@ -17,7 +18,7 @@ type Props = {
 
 export function Sidebar({ profile, open, closeRef, onClose, onSignOut }: Props) {
   const active = moduleForPath(useLocation().pathname)
-  const modules = modulesFor(profile.role)
+  const modules = modulesFor(profile.role, useBackend().records !== null)
 
   return (
     <aside

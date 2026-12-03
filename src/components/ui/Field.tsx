@@ -1,14 +1,58 @@
-import type { InputHTMLAttributes } from 'react'
+import { useId, type InputHTMLAttributes, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react'
 import { Icon } from './Icon.tsx'
 
 export const CONTROL = 'min-h-9 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 shadow-card placeholder:text-slate-400 hover:border-slate-400'
 
-export function TextField({ label, className = '', ...props }: InputHTMLAttributes<HTMLInputElement> & { label: string }) {
+type Labelled = { label: string; error?: string; hint?: string }
+
+function FieldMessage({ id, error, hint }: { id: string; error?: string; hint?: string }) {
+  if (!error && !hint) return null
+  return <span id={id} className={`mt-1 block font-normal ${error ? 'text-rose-700' : 'text-slate-500'}`}>{error ?? hint}</span>
+}
+
+const described = (id: string, { error, hint }: { error?: string; hint?: string }) => ({
+  'aria-invalid': error ? true : undefined,
+  'aria-describedby': error || hint ? id : undefined,
+})
+
+export function TextField({ label, error, hint, className = '', ...props }: InputHTMLAttributes<HTMLInputElement> & Labelled) {
+  const id = useId()
   return (
-    <label className={`block text-xs font-medium text-slate-700 ${className}`}>
-      {label}
-      <input className={`mt-1 block w-full ${CONTROL}`} {...props} />
-    </label>
+    <div className={`text-xs font-medium text-slate-700 ${className}`}>
+      <label className="block">
+        {label}
+        <input className={`mt-1 block w-full ${CONTROL} disabled:bg-slate-100`} {...described(id, { error, hint })} {...props} />
+      </label>
+      <FieldMessage id={id} error={error} hint={hint} />
+    </div>
+  )
+}
+
+export function SelectField({ label, error, hint, options, className = '', ...props }: SelectHTMLAttributes<HTMLSelectElement> & Labelled & { options: readonly { value: string; label: string }[] }) {
+  const id = useId()
+  return (
+    <div className={`text-xs font-medium text-slate-700 ${className}`}>
+      <label className="block">
+        {label}
+        <select className={`mt-1 block w-full ${CONTROL} disabled:bg-slate-100`} {...described(id, { error, hint })} {...props}>
+          {options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+        </select>
+      </label>
+      <FieldMessage id={id} error={error} hint={hint} />
+    </div>
+  )
+}
+
+export function TextAreaField({ label, error, hint, className = '', ...props }: TextareaHTMLAttributes<HTMLTextAreaElement> & Labelled) {
+  const id = useId()
+  return (
+    <div className={`text-xs font-medium text-slate-700 ${className}`}>
+      <label className="block">
+        {label}
+        <textarea rows={3} className={`mt-1 block w-full ${CONTROL}`} {...described(id, { error, hint })} {...props} />
+      </label>
+      <FieldMessage id={id} error={error} hint={hint} />
+    </div>
   )
 }
 

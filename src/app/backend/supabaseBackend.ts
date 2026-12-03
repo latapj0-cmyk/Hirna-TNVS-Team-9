@@ -9,6 +9,7 @@ import type { Backend } from './types.ts'
 export const supabaseBackend: Backend = {
   mode: 'supabase',
   demoAccounts: [],
+  records: null,
   auth: {
     subscribe(listener) {
       // Keep this callback synchronous: awaiting Supabase calls inside it can deadlock the auth lock.

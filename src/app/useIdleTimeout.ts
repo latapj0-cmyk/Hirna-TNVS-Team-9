@@ -10,7 +10,11 @@ const store = {
     const value = Number(localStorage.getItem(KEY))
     return value > 0 ? value : null
   },
-  write: (at: number) => localStorage.setItem(KEY, String(at)),
+  write: (at: number) => {
+    // Full or blocked storage must not throw out of input handlers. The controller keeps its own copy,
+    // so this tab still times out; only sharing the activity time with other tabs is lost.
+    try { localStorage.setItem(KEY, String(at)) } catch { /* ignored, see above */ }
+  },
 }
 
 /** Mount only inside the authenticated shell. */

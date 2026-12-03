@@ -14,6 +14,8 @@ export type AppModule = {
   description: string
   /** A permission, or an explicit role list where no permission exists for the module. */
   access: { permission: Permission } | { roles: readonly Team9Role[] }
+  /** Also opens the module, but only where record screens exist (they provide a limited view). */
+  recordsPermission?: Permission
   /** Existing read-only queues shown inside this module. */
   queues: readonly QueueKey[]
   /** Capabilities that are not built yet; shown to users as such. */
@@ -37,7 +39,7 @@ export const MODULES: readonly AppModule[] = [
   {
     key: 'fleet', path: '/fleet', label: 'Fleet Management', icon: 'vehicle', group: 'Operations',
     description: 'Vehicle availability and identification.',
-    access: { permission: 'fleet.read' }, queues: ['vehicles'],
+    access: { permission: 'fleet.read' }, recordsPermission: 'inventory.manage', queues: ['vehicles'],
     planned: ['Full vehicle list including grounded and under-maintenance units', 'Vehicle detail with OR/CR, MVIR, PAMI/CTPL and PA/CPC records', 'Grounding with a recorded reason', 'Maintenance history and odometer logs'],
   },
   {
@@ -84,13 +86,14 @@ export const MODULES: readonly AppModule[] = [
   },
 ]
 
-export function canOpen(role: Team9Role, module: AppModule): boolean {
+export function canOpen(role: Team9Role, module: AppModule, records = false): boolean {
+  if (records && module.recordsPermission && can(role, module.recordsPermission)) return true
   return 'permission' in module.access ? can(role, module.access.permission) : module.access.roles.includes(role)
 }
 
 /** Modules shown in the sidebar for a role. */
-export function modulesFor(role: Team9Role): AppModule[] {
-  return MODULES.filter((module) => canOpen(role, module))
+export function modulesFor(role: Team9Role, records = false): AppModule[] {
+  return MODULES.filter((module) => canOpen(role, module, records))
 }
 
 export const moduleByKey = (key: string): AppModule | undefined => MODULES.find((module) => module.key === key)

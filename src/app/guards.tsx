@@ -5,6 +5,7 @@ import { Card } from '../components/ui/Card.tsx'
 import { ErrorState, Loading } from '../components/ui/StateViews.tsx'
 import { can, type Permission } from '../lib/permissions/permissions.ts'
 import { useAuth, useProfile } from './authContext.ts'
+import { useBackend } from './backend/backendContext.ts'
 import { DemoBadge } from './DemoBadge.tsx'
 import { canOpen, type AppModule } from './modules.ts'
 
@@ -50,7 +51,8 @@ export function RequirePermission({ permission, children }: { permission: Permis
 /** Route guard for a module screen, matching its sidebar visibility. */
 export function RequireModule({ module, children }: { module: AppModule; children: ReactNode }) {
   const { role } = useProfile()
-  return canOpen(role, module) ? children : <Forbidden />
+  const records = useBackend().records !== null
+  return canOpen(role, module, records) ? children : <Forbidden />
 }
 
 /** Action/section guard. */

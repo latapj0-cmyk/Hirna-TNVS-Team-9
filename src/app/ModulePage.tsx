@@ -7,6 +7,7 @@ import { QueuePanel } from '../features/dashboard/components/QueuePanel.tsx'
 import { findQueue, type QueueKey } from '../features/dashboard/queues.ts'
 import { can } from '../lib/permissions/permissions.ts'
 import { useProfile } from './authContext.ts'
+import { useBackend } from './backend/backendContext.ts'
 import type { AppModule } from './modules.ts'
 
 /** A module screen: its existing read-only queues, and an honest list of what is not built. */
@@ -17,6 +18,8 @@ export function ModulePage({ module, queueKey }: { module: AppModule; queueKey?:
     return queue && can(role, queue.permission) ? [queue] : []
   })
   const active = queues.find((queue) => queue.key === queueKey) ?? queues[0]
+  // Drivers and Fleet have their own record screens; their queues are extra views beside the directory.
+  const hasDirectory = useBackend().records !== null && (module.key === 'drivers' || module.key === 'fleet')
 
   return (
     <>
@@ -31,8 +34,11 @@ export function ModulePage({ module, queueKey }: { module: AppModule; queueKey?:
         action={<StatusBadge tone={active ? 'warn' : 'neutral'} label={active ? 'Partially available · read-only' : 'Not yet implemented'} />}
       />
 
-      {queues.length > 1 && (
-        <Tabs label={`${module.label} views`} tabs={queues.map((queue) => ({ to: `/queues/${queue.key}`, label: queue.title, active: queue.key === active?.key }))} />
+      {(hasDirectory || queues.length > 1) && (
+        <Tabs label={`${module.label} views`} tabs={[
+          ...(hasDirectory ? [{ to: module.path, label: 'Directory', active: false }] : []),
+          ...queues.map((queue) => ({ to: `/queues/${queue.key}`, label: queue.title, active: queue.key === active?.key })),
+        ]} />
       )}
       {active && <QueuePanel key={active.key} queue={active} />}
 
@@ -46,16 +52,18 @@ export function ModulePage({ module, queueKey }: { module: AppModule; queueKey?:
         </section>
       )}
 
-      <Card title="Planned for this module" description="Not available yet" className="mt-4">
-        <ul className="grid gap-2 sm:grid-cols-2">
-          {module.planned.map((item) => (
-            <li key={item} className="flex items-start gap-2 text-sm text-slate-600">
-              <span aria-hidden="true" className="mt-1.5 size-1.5 shrink-0 rounded-full bg-slate-300" />
-              {item}
-            </li>
-          ))}
-        </ul>
-      </Card>
+      {!hasDirectory && (
+        <Card title="Planned for this module" description="Not available yet" className="mt-4">
+          <ul className="grid gap-2 sm:grid-cols-2">
+            {module.planned.map((item) => (
+              <li key={item} className="flex items-start gap-2 text-sm text-slate-600">
+                <span aria-hidden="true" className="mt-1.5 size-1.5 shrink-0 rounded-full bg-slate-300" />
+                {item}
+              </li>
+            ))}
+          </ul>
+        </Card>
+      )}
     </>
   )
 }

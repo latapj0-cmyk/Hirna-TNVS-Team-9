@@ -4,8 +4,9 @@ import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { resolveAppMode, supabaseDefines } from '../src/app/backend/appMode.ts'
-import { demoData } from '../src/app/backend/mock/fixtures.ts'
 import { createMockBackend, DEMO_ACCOUNTS } from '../src/app/backend/mock/mockBackend.ts'
+import { seedRecords } from '../src/app/backend/mock/seed.ts'
+import { isOpenTrip } from '../src/app/backend/mock/storage.ts'
 import { QUEUES } from '../src/features/dashboard/queues.ts'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -105,7 +106,8 @@ test('demo sign-in covers the four roles, restores and signs out', async () => {
 })
 
 test('demo queues are populated, fictional and agree with their counts', async () => {
-  const { data } = createMockBackend(memoryStore())
+  const { auth, data } = createMockBackend(memoryStore())
+  await auth.signIn(DEMO_ACCOUNTS[0].email, '')
   for (const queue of QUEUES) {
     const table = await data.queues[queue.key]()
     assert.ok(table.rows.length > 0, `${queue.key} is empty`)
@@ -119,12 +121,12 @@ test('demo queues are populated, fictional and agree with their counts', async (
   }
   for (const row of (await data.queues.vehicles()).rows) assert.match(row.cells[1], /^DEMO /)
   // Active trips use demo vehicles that exist and are not listed as available.
-  const fixtures = demoData(new Date())
-  const available = new Set(fixtures.availableVehicles.map((v) => v.plate_number))
-  for (const trip of fixtures.trips) {
-    const plate = trip.vehicles?.plate_number
-    assert.ok(fixtures.vehicles.some((v) => v.plate_number === plate), `unknown vehicle ${plate}`)
-    assert.ok(!available.has(plate!), `${plate} is both available and on a trip`)
+  const records = seedRecords(new Date())
+  for (const trip of records.trips.filter(isOpenTrip)) {
+    const vehicle = records.vehicles.find((v) => v.id === trip.vehicle_id)
+    assert.ok(vehicle, `unknown vehicle ${trip.vehicle_id}`)
+    assert.notEqual(vehicle.status, 'available', `${vehicle.plate_number} is both available and on a trip`)
+    assert.ok(records.drivers.some((d) => d.id === trip.driver_id), `unknown driver ${trip.driver_id}`)
   }
   assert.deepEqual((await data.loadIntegrationHealth()).map((row) => row.team), ['team5', 'team6', 'team10'])
 })

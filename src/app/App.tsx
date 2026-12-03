@@ -1,14 +1,35 @@
+import type { ReactNode } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router'
 import { DashboardPage } from '../features/dashboard/DashboardPage.tsx'
 import { QueuePage } from '../features/dashboard/QueuePage.tsx'
+import { DriverFormPage } from '../features/drivers/DriverFormPage.tsx'
+import { DriverProfilePage } from '../features/drivers/DriverProfilePage.tsx'
+import { DriversPage } from '../features/drivers/DriversPage.tsx'
+import { ByFleetAccess } from '../features/fleet/ByFleetAccess.tsx'
+import { FleetPage } from '../features/fleet/FleetPage.tsx'
+import { ServiceFleetPage, ServiceVehiclePage } from '../features/fleet/ServicePages.tsx'
+import { VehicleFormPage } from '../features/fleet/VehicleFormPage.tsx'
+import { VehicleProfilePage } from '../features/fleet/VehicleProfilePage.tsx'
 import { AppShell } from './AppShell.tsx'
 import { AuthProvider } from './AuthProvider.tsx'
+import { useBackend } from './backend/backendContext.ts'
 import { RequireAuth, RequireModule, RequirePermission } from './guards.tsx'
 import { LoginPage } from './LoginPage.tsx'
 import { ModulePage } from './ModulePage.tsx'
-import { MODULES } from './modules.ts'
+import { MODULES, moduleByKey, type AppModule } from './modules.ts'
 
 export function App() {
+  const { records } = useBackend()
+  // Modules with record screens replace the read-only page when the backend has repositories.
+  const screens: Partial<Record<string, ReactNode>> = records
+    ? { drivers: <DriversPage />, fleet: <ByFleetAccess operational={<FleetPage />} service={<ServiceFleetPage />} /> }
+    : {}
+  const guarded = (key: 'drivers' | 'fleet', screen: ReactNode, manage = false) => (
+    <RequireModule module={moduleByKey(key) as AppModule}>
+      {manage ? <RequirePermission permission={`${key}.manage`}>{screen}</RequirePermission> : screen}
+    </RequireModule>
+  )
+
   return (
     <BrowserRouter>
       <AuthProvider>
@@ -18,8 +39,18 @@ export function App() {
             <Route element={<AppShell />}>
               <Route path="/dashboard" element={<RequirePermission permission="dashboard.read"><DashboardPage /></RequirePermission>} />
               {MODULES.filter((module) => module.key !== 'dashboard').map((module) => (
-                <Route key={module.key} path={module.path} element={<RequireModule module={module}><ModulePage key={module.key} module={module} /></RequireModule>} />
+                <Route key={module.key} path={module.path} element={<RequireModule module={module}>{screens[module.key] ?? <ModulePage key={module.key} module={module} />}</RequireModule>} />
               ))}
+              {records && (
+                <>
+                  <Route path="/drivers/new" element={guarded('drivers', <DriverFormPage key="new" />, true)} />
+                  <Route path="/drivers/:id" element={guarded('drivers', <DriverProfilePage />)} />
+                  <Route path="/drivers/:id/edit" element={guarded('drivers', <DriverFormPage key="edit" />, true)} />
+                  <Route path="/fleet/new" element={guarded('fleet', <VehicleFormPage key="new" />, true)} />
+                  <Route path="/fleet/:id" element={guarded('fleet', <ByFleetAccess operational={<VehicleProfilePage />} service={<ServiceVehiclePage />} />)} />
+                  <Route path="/fleet/:id/edit" element={guarded('fleet', <VehicleFormPage key="edit" />, true)} />
+                </>
+              )}
               <Route path="/queues/:queueKey" element={<QueuePage />} />
               <Route path="*" element={<Navigate to="/dashboard" replace />} />
             </Route>

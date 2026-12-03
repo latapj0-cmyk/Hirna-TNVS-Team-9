@@ -23,6 +23,11 @@ function table<Row>(columns: string[], map: (row: Row) => { id: string; cells: s
   return (rows: readonly Row[], total: number = rows.length): QueueTable => ({ columns, rows: rows.map(map), total })
 }
 
+export function withoutColumn({ columns, rows, total }: QueueTable, name: string): QueueTable {
+  const keep = (_: string, index: number) => columns[index] !== name
+  return { columns: columns.filter(keep), rows: rows.map((row) => ({ id: row.id, cells: row.cells.filter(keep) })), total }
+}
+
 export const driversTable = table<DriverQueueRow>(
   ['Code', 'Name', 'Mobile', 'LTO license valid until'],
   (d) => ({ id: d.id, cells: [d.driver_code, `${d.first_name} ${d.last_name}`, d.mobile_number ?? '—', d.license_valid_until ? formatDate(d.license_valid_until) : 'Missing'] }),

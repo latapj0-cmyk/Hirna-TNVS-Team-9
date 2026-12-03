@@ -1,19 +1,28 @@
-// In-memory, read-only demonstration backend. It makes no network requests. It must not import the
-// Supabase client or any feature service; tests/mockMode.test.ts checks that.
+// Local demonstration backend. It makes no network requests. Drivers and vehicles persist in browser
+// storage; everything else is read-only sample data. It must not import the Supabase client or any
+// feature service; tests/mockMode.test.ts checks that.
 //
 // Demo sign-in is a development convenience, not authentication: anyone can pick any role, and the
 // role guards in the interface protect nothing.
 import {
-  buildTrend, expiringDocuments, INTEGRATION_STATUSES, isLowStock, PARTNER_TEAMS, stockRisks, UNRESOLVED_INTEGRATION_STATUSES,
+  buildTrend, type ComplianceDocument, expiringDocuments, INTEGRATION_STATUSES, isLowStock, PARTNER_TEAMS, stockRisks, UNRESOLVED_INTEGRATION_STATUSES,
 } from '../../../features/dashboard/logic.ts'
 import { maintenanceMilestones } from '../../../features/dashboard/maintenance.ts'
-import type { QueueKey } from '../../../features/dashboard/queues.ts'
+import { fullName } from '../../../features/drivers/rules.ts'
+import { preventiveRecords } from '../../../features/fleet/rules.ts'
+import { findQueue, type QueueKey } from '../../../features/dashboard/queues.ts'
 import {
-  bookingsTable, complianceTable, driversTable, integrationsTable, lowStockTable, tripsTable, vehiclesTable, type QueueTable,
+  bookingsTable, complianceTable, driversTable, integrationsTable, lowStockTable, tripsTable, vehiclesTable, withoutColumn, type QueueTable,
 } from '../../../features/dashboard/queueTables.ts'
+import { can, canAny, canContactDrivers, type Permission } from '../../../lib/permissions/permissions.ts'
+import { RecordsError } from '../../../lib/records.ts'
+import type { Team9Role } from '../../../types/database.ts'
 import { manilaDate } from '../../../utils/datetime.ts'
 import type { Backend, DashboardData, DemoAccount } from '../types.ts'
 import { demoData } from './fixtures.ts'
+import { createRecords } from './repositories.ts'
+import { seedRecords } from './seed.ts'
+import { createRecordsStore, isOpenTrip, type DemoRecords, type KeyValueStore, type RecordsStore } from './storage.ts'
 
 export const DEMO_SESSION_KEY = 'hirna.demo.account'
 
@@ -24,19 +33,59 @@ export const DEMO_ACCOUNTS: readonly DemoAccount[] = [
   { role: 'fleet_auditor', fullName: 'Aurelio Demo', email: 'auditor@demo.invalid' },
 ]
 
-type SessionStore = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+/** Mirrors the compliance queue of the database service: inactive drivers and vehicles are left out. */
+function complianceDocuments({ drivers, vehicles }: DemoRecords): ComplianceDocument[] {
+  return [
+    ...drivers.filter((d) => d.status !== 'inactive').flatMap((d) => {
+      const owner = { ownerId: d.id, ownerLabel: `${d.driver_code} · ${fullName(d)}` }
+      return [
+        { ...owner, documentType: 'lto_professional_license' as const, validUntil: d.license_valid_until },
+        ...d.documents.map((doc) => ({ ...owner, documentType: doc.document_type, validUntil: doc.valid_until })),
+      ]
+    }),
+    ...vehicles.filter((v) => v.status !== 'inactive').flatMap((v) => v.documents.map((doc) => ({
+      ownerId: v.id, ownerLabel: `${v.vehicle_code} · ${v.plate_number}`, documentType: doc.document_type, validUntil: doc.valid_until,
+    }))),
+  ]
+}
 
-function demoDashboard(): DashboardData {
+function demoDashboard(store: RecordsStore, currentRole: () => Team9Role | null): DashboardData {
   const data = () => demoData(new Date())
+  // Demo behaviour like the route guards, so a direct call gets no more than the screens would.
+  const forbidden = () => new RecordsError('forbidden', 'Your role does not allow this.')
+  const require = (permission: Permission) => {
+    if (!can(currentRole(), permission)) throw forbidden()
+  }
 
-  const queues: Record<QueueKey, () => Promise<QueueTable>> = {
-    drivers: async () => driversTable(data().drivers),
-    vehicles: async () => vehiclesTable(data().availableVehicles),
-    trips: async () => tripsTable(data().trips),
+  const loaders: Record<QueueKey, () => Promise<QueueTable>> = {
+    drivers: async () => {
+      const table = driversTable(store.read().drivers.filter((d) => d.status === 'qualified')
+        .sort((a, b) => (a.license_valid_until ?? '9999').localeCompare(b.license_valid_until ?? '9999')))
+      return canContactDrivers(currentRole()) ? table : withoutColumn(table, 'Mobile')
+    },
+    vehicles: async () => vehiclesTable(store.read().vehicles.filter((v) => v.status === 'available')
+      .sort((a, b) => a.vehicle_code.localeCompare(b.vehicle_code))),
+    trips: async () => {
+      const { trips, drivers, vehicles } = store.read()
+      return tripsTable(trips.filter(isOpenTrip).map((trip) => ({
+        id: trip.id, status: trip.status, assigned_at: trip.assigned_at,
+        drivers: drivers.find((d) => d.id === trip.driver_id) ?? null,
+        vehicles: vehicles.find((v) => v.id === trip.vehicle_id) ?? null,
+        bookings: { pickup_label: trip.pickup_label, dropoff_label: trip.dropoff_label },
+      })))
+    },
     bookings: async () => bookingsTable(data().bookings),
-    compliance: async () => complianceTable(expiringDocuments(data().documents, manilaDate(new Date()))),
+    compliance: async () => complianceTable(expiringDocuments(complianceDocuments(store.read()), manilaDate(new Date()))),
     'low-stock': async () => lowStockTable(data().items.filter(isLowStock)),
     integrations: async () => integrationsTable(data().integrationLogs.filter((log) => UNRESOLVED_INTEGRATION_STATUSES.includes(log.status))),
+  }
+  const guarded = (key: QueueKey) => async () => {
+    require(findQueue(key)!.permission)
+    return loaders[key]()
+  }
+  const queues: Record<QueueKey, () => Promise<QueueTable>> = {
+    drivers: guarded('drivers'), vehicles: guarded('vehicles'), trips: guarded('trips'), bookings: guarded('bookings'),
+    compliance: guarded('compliance'), 'low-stock': guarded('low-stock'), integrations: guarded('integrations'),
   }
   // Counts come from the queues, so a card can never disagree with the table it opens.
   const count = (key: QueueKey) => async () => (await queues[key]()).total
@@ -47,10 +96,25 @@ function demoDashboard(): DashboardData {
       drivers: count('drivers'), vehicles: count('vehicles'), trips: count('trips'), bookings: count('bookings'),
       compliance: count('compliance'), 'low-stock': count('low-stock'), integrations: count('integrations'),
     },
-    loadTrend: async (from, to) => buildTrend(data().completedTrips, from, to),
-    loadStockRisks: async () => stockRisks(data().items, data().stockIssues),
-    loadMaintenanceMilestones: async () => maintenanceMilestones(data().vehicles, data().maintenanceRecords),
+    loadTrend: async (from, to) => {
+      if (!canAny(currentRole(), ['reports.read', 'dispatch.manage'])) throw forbidden()
+      return buildTrend(data().completedTrips, from, to)
+    },
+    loadStockRisks: async () => {
+      require('inventory.manage')
+      return stockRisks(data().items, data().stockIssues)
+    },
+    loadMaintenanceMilestones: async () => {
+      require('fleet.read')
+      const vehicles = store.read().vehicles.filter((v) => v.status !== 'inactive')
+      // A milestone carries its vehicle, so pass on only what it needs: no documents, evidence or notes.
+      const identified = vehicles.map(({
+        id, vehicle_code, plate_number, current_odometer_km, service_interval_km, last_service_odometer_km, last_service_at, service_config_verified_at,
+      }) => ({ id, vehicle_code, plate_number, current_odometer_km, service_interval_km, last_service_odometer_km, last_service_at, service_config_verified_at }))
+      return maintenanceMilestones(identified, preventiveRecords(vehicles))
+    },
     loadIntegrationHealth: async () => {
+      require('integrations.read')
       const logs = data().integrationLogs
       return PARTNER_TEAMS.map((team) => ({
         team,
@@ -63,17 +127,21 @@ function demoDashboard(): DashboardData {
   }
 }
 
-export function createMockBackend(store: SessionStore): Backend {
+export function createMockBackend(store: KeyValueStore): Backend {
   const listeners = new Set<(userId: string | null) => void>()
   const find = (email: string | null) => DEMO_ACCOUNTS.find((account) => account.email === email)
   // The email doubles as the user id; an unrecognised stored value counts as signed out.
   const current = () => find(store.getItem(DEMO_SESSION_KEY))?.email ?? null
   const notify = () => listeners.forEach((listener) => listener(current()))
 
+  const recordsStore = createRecordsStore(store, () => seedRecords(new Date()))
+  const currentRole = () => find(store.getItem(DEMO_SESSION_KEY))?.role ?? null
+
   return {
     mode: 'mock',
     demoAccounts: DEMO_ACCOUNTS,
-    data: demoDashboard(),
+    data: demoDashboard(recordsStore, currentRole),
+    records: createRecords(recordsStore, currentRole),
     auth: {
       subscribe(listener) {
         listeners.add(listener)
