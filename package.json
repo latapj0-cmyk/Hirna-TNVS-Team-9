@@ -1,0 +1,38 @@
+{
+  "name": "hirna-tnvs-team9",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "typecheck": "tsc -b",
+    "lint": "oxlint",
+    "test": "node --test \"tests/**/*.test.ts\"",
+    "preview": "vite preview",
+    "test:live": "node --env-file=.env --test \"tests/live/*.live.ts\"",
+    "test:concurrency": "node --test \"tests/concurrency/*.concurrency.ts\"",
+    "test:pg17": "node --env-file=tests/pg17.env --test --test-concurrency=1 tests/server.test.ts tests/database.test.ts tests/authorization.test.ts tests/integrity.test.ts tests/rollback.test.ts tests/driverLimit.test.ts tests/digitalPause.test.ts tests/rehearsal.test.ts tests/serviceRole.test.ts tests/contracts.test.ts \"tests/concurrency/*.concurrency.ts\""
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.120.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router": "^8.5.3"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.1",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^26.6.6",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^5.2.0",
+    "embedded-postgres": "^17.12.0-beta.19",
+    "oxlint": "^1.94.0",
+    "pg": "^8.23.1",
+    "tailwindcss": "^4.3.5",
+    "typescript": "~7.0.2",
+    "vite": "^6.4.6"
+  }
+}
