@@ -2,8 +2,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createRecords } from '../src/app/backend/mock/repositories.ts'
-import type { DemoRecords } from '../src/app/backend/mock/seed.ts'
+import { seedRecords, type DemoRecords } from '../src/app/backend/mock/seed.ts'
 import { createRecordsStore, RECORDS_KEY, SCHEMA_VERSION } from '../src/app/backend/mock/storage.ts'
+import { createWallet } from '../src/app/backend/mock/walletRepository.ts'
 import { formatShare, parseShare } from '../src/features/wallet/rules.ts'
 import type { ServiceType } from '../src/types/database.ts'
 import { driverInput, memory, NOW, refuses, setup, TODAY } from './support/records.ts'
@@ -193,4 +194,51 @@ test('rates and times use the clock of the change', async () => {
   await wallet.setRate('intercity', 9000)
   const [current, past] = (await wallet.listRates()).filter((rule) => rule.service_type === 'intercity')
   assert.deepEqual([current.effective_from, past.effective_until], ['2026-12-05T01:00:00.000Z', '2026-12-05T01:00:00.000Z'])
+})
+
+// ---- Order of the ledger ----
+
+/** The wallet over records that nothing can change: any attempt throws. `times` sets the time of each ledger entry. */
+function frozenLedger(times: (index: number) => string) {
+  const freeze = <Value>(value: Value): Value => {
+    if (typeof value === 'object' && value !== null) { Object.values(value).forEach(freeze); Object.freeze(value) }
+    return value
+  }
+  const records = seedRecords(NOW)
+  records.walletTransactions.forEach((entry, index) => { entry.created_at = times(index) })
+  freeze(records)
+  const refused = () => Promise.reject(new Error('Reading must not write.'))
+  const wallet = createWallet({ read: () => Promise.resolve(records), update: refused, reset: refused }, () => 'administrator')
+  return { records, ids: async () => (await wallet.getOverview()).ledger.map((entry) => entry.id) }
+}
+const at = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000).toISOString()
+
+test('ledger entries with different times are listed newest first, however they are stored', async () => {
+  const stored = frozenLedger((index) => at(index))
+  assert.deepEqual(await stored.ids(), stored.records.walletTransactions.map((entry) => entry.id).reverse())
+  const mixed = frozenLedger((index) => at((index * 7) % 46)) // every time once, in another order than stored
+  const shown = await mixed.ids()
+  const timeOf = new Map(mixed.records.walletTransactions.map((entry) => [entry.id, entry.created_at]))
+  assert.deepEqual(shown.map((id) => timeOf.get(id)), Array.from({ length: 46 }, (_, index) => at(45 - index)))
+})
+
+test('ledger entries with the same time keep their stored order, alone and between others, at every read', async () => {
+  const same = frozenLedger(() => at(0))
+  const storedIds = same.records.walletTransactions.map((entry) => entry.id)
+  for (let read = 0; read < 3; read += 1) assert.deepEqual(await same.ids(), storedIds)
+  // Three moments, spread over the stored list.
+  const groups = frozenLedger((index) => at(index % 3))
+  assert.deepEqual(await groups.ids(), [2, 1, 0].flatMap((moment) => storedIds.filter((_, index) => index % 3 === moment)))
+})
+
+test('showing the ledger changes no stored entry, order, time or balance', async () => {
+  const frozen = frozenLedger((index) => at((index * 7) % 5))
+  const before = JSON.stringify(frozen.records)
+  await frozen.ids()
+  assert.equal(JSON.stringify(frozen.records), before)
+  const context = setup()
+  await context.wallet.getOverview()
+  const text = context.saved.get(RECORDS_KEY)
+  await context.wallet.getOverview()
+  assert.equal(context.saved.get(RECORDS_KEY), text)
 })

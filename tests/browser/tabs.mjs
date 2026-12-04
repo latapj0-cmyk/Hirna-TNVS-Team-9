@@ -429,7 +429,7 @@ try {
     try {
       // The app has to report this at once. Waiting for the other tab would never end.
       const error = await one(`api.store.read().then(() => 'read', (e) => e.message)`, 10)
-      assert.match(error, /older version.*Close it/)
+      assert.match(error, /older version.*Close or reload older Hirna tabs/)
       assert.equal(await two(`api.request('Reading the held database', held.transaction('documents').objectStore('documents').get('records'))`), raw)
     } finally {
       await two(`held.close()`) // also after a failure, or every later check would be blocked
@@ -437,6 +437,182 @@ try {
     await sleep(300)
     assert.equal(await one(`api.store.read().then((r) => r.tripSettlements.length)`), 0)
     assert.equal(await one(`api.docs.read('records.v3-1')`), raw)
+  })
+
+  await check('a suspended older tab: the open ends at its time limit, a retry is safe, and no late connection is left behind', async () => {
+    await wipe(one)
+    const raw = await one(V3)
+    await one(`api.oldDatabase(${JSON.stringify(raw)})`)
+    await two(`api.request('Holding the database', indexedDB.open('hirna.demo', 1)).then((database) => { window.held = database; return true })`)
+    // A frozen page handles no event, so the browser waits for it and reports neither success nor a blocked upgrade.
+    await two.send('Page.setWebLifecycleState', { state: 'frozen' })
+    let first, seconds
+    try {
+      const start = Date.now()
+      first = await one(`api.store.read().then(() => 'read', (e) => e.message)`, 30)
+      seconds = (Date.now() - start) / 1000
+      assert.match(first, /did not open in time.*Close or reload older Hirna tabs/)
+      assert.ok(seconds > 9 && seconds < 15, `${seconds} s`)
+      // Tried again while the tab is still suspended, and again once it is gone.
+      assert.match(await one(`api.store.update((r) => { r.drivers[0].notes = 'never' }).then(() => 'saved', (e) => e.message)`, 30), /did not open in time/)
+    } finally {
+      await two.send('Page.setWebLifecycleState', { state: 'active' })
+      await two(`held.close()`)
+    }
+    assert.equal(await one(`api.store.read().then((r) => r.drivers[0].notes)`), 'edited ₱')
+    assert.deepEqual([await one(`api.keys()`), await one(`api.docs.read('records.v3-1')`)], [['records', 'records.v3-1'], raw])
+    // Two opens were given up and succeeded later. Had one stayed open, deleting the database would be blocked.
+    await wipe(one)
+    return `reported after ${seconds.toFixed(1)} s; both late connections were closed`
+  })
+
+  await check('confirmation dialogs: cancel works before a save, nothing closes them during one, and success and failure behave as before', async () => {
+    await wipe(one)
+    const id = await one(`api.ride('demo-booking-10')`)
+    const tab = await newTab()
+    await tab.send('Page.bringToFront')
+    await tab.send('Emulation.setFocusEmulationEnabled', { enabled: true })
+    const until = async (what, expression) => {
+      for (let i = 0; i < 100; i += 1) { if (await tab(expression).catch(() => false)) return; await sleep(50) }
+      throw new Error(`Never happened: ${what}. The page shows: ${await tab(`document.body.innerText.slice(0, 600)`)}`)
+    }
+    const visit = async (path) => {
+      await tab.send('Page.navigate', { url: origin + path })
+      await until(`${path} to load`, `location.pathname === '${path}' && !!document.querySelector('main table')`)
+      // Saves wait until they are released, and are undone if failing is set.
+      await tab(`(() => { const put = IDBObjectStore.prototype.put
+        window.held = 0; window.released = false; window.failing = false
+        IDBObjectStore.prototype.put = function (...args) { const request = put.apply(this, args); window.held += 1
+          const spin = () => { if (!window.released) this.get('x').onsuccess = spin; else if (window.failing) this.transaction.abort() }
+          spin(); return request }
+        window.button = (label, within = document) => [...within.querySelectorAll('button')].find((b) => b.textContent === label)
+        window.dialog = () => document.querySelector('dialog'); return true })()`)
+    }
+    const click = (label, where = 'document') => until(`a button "${label}"`, `(() => { const b = button('${label}', ${where}); if (!b || b.disabled) return false; b.click(); return true })()`)
+    const escape = async (times = 1) => {
+      for (let i = 0; i < times; i += 1) for (const type of ['rawKeyDown', 'keyUp']) await tab.send('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+      await sleep(150)
+    }
+    const isOpen = () => tab(`!!dialog()?.open && dialog().matches(':modal')`)
+    /** Everything a user can do to close the dialog, while the save is held. */
+    const staysOpen = async (name) => {
+      await until(`${name}: the save to start`, `window.held === 1`)
+      assert.deepEqual(await tab(`[button('Cancel', dialog()).disabled, dialog().getAttribute('aria-busy'), /Saving…/.test(dialog().innerText), /cancelled/i.test(dialog().innerText)]`), [true, 'true', true, false], name)
+      await escape(4)
+      assert.equal(await isOpen(), true, `${name}: Escape`)
+      const [x, y] = await tab(`(() => { const box = button('Cancel', dialog()).getBoundingClientRect(); return [box.x + box.width / 2, box.y + box.height / 2] })()`)
+      for (const point of [{ x, y }, { x: 5, y: 5 }]) for (const type of ['mousePressed', 'mouseReleased']) await tab.send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 })
+      assert.equal(await isOpen(), true, `${name}: click on Cancel and beside the dialog`)
+      // As in a browser that does not know the attribute which turns Escape off.
+      await tab(`(dialog().removeAttribute('closedby'), true)`)
+      await escape(4)
+      assert.equal(await isOpen(), true, `${name}: Escape in an older browser`)
+      assert.equal(await tab(`window.held`), 1, `${name}: saved once`)
+    }
+    const saved = () => one(`api.docs.read('records')`)
+
+    const before = await saved()
+    await visit('/wallet/settlements')
+    const choose = async () => { await tab(`(document.querySelector('main tbody tr').click(), true)`) }
+    await choose()
+    await click('Simulate Payment Event')
+    await until('the dialog', `!!dialog()?.open`)
+    await escape()
+    assert.equal(await tab(`dialog() === null`), true)
+    await click('Simulate Payment Event')
+    await click('Cancel', 'dialog()')
+    await until('Cancel to close the dialog', `dialog() === null`)
+    assert.deepEqual([await saved(), await tab(`window.held`)], [before, 0])
+
+    // Success: closed only when the event is saved.
+    await click('Simulate Payment Event')
+    await click('Simulate event', 'dialog()')
+    await staysOpen('payment event')
+    await tab(`window.released = true`)
+    await until('the success message', `dialog() === null && /simulated payment event is recorded/.test(document.body.innerText)`)
+    assert.equal((await one(`api.store.read()`)).integrationEvents.length, 1)
+
+    /** A failed save: the dialog stays, says why (and only there), and can be cancelled or tried again. */
+    const failed = async (confirm) => {
+      await tab(`window.released = true`)
+      await until('the error in the dialog', `/The change was not saved/.test(dialog()?.querySelector('[role=alert]')?.innerText)`)
+      assert.equal(await isOpen(), true)
+      assert.deepEqual(await tab(`[button('Cancel', dialog()).disabled, button('${confirm}', dialog()).disabled, dialog().getAttribute('aria-busy'), /Saving…|cancelled/i.test(dialog().innerText), document.querySelectorAll('[role=alert]').length]`), [false, false, null, false, 1])
+    }
+    const noError = `document.querySelectorAll('[role=alert]').length`
+    const arm = (failing) => tab(`(window.held = 0, window.released = false, window.failing = ${failing}, true)`)
+
+    // Failure of a settlement: Cancel or Escape then close the dialog, or the same dialog tries again.
+    const waiting = await saved()
+    for (const close of [() => click('Cancel', 'dialog()'), () => escape()]) {
+      await arm(true)
+      await click('Settle trip (simulated)')
+      assert.equal(await tab(noError), 0, 'no old error')
+      await click('Settle (simulated)', 'dialog()')
+      await staysOpen('failing settlement')
+      await failed('Settle (simulated)')
+      await close()
+      await until('the dialog to close', `dialog() === null`)
+      assert.deepEqual([await saved(), await tab(noError)], [waiting, 0])
+    }
+    await arm(true)
+    await click('Settle trip (simulated)')
+    await click('Settle (simulated)', 'dialog()')
+    await staysOpen('failing settlement')
+    await failed('Settle (simulated)')
+    await arm(false)
+    await click('Settle (simulated)', 'dialog()')
+    await staysOpen('settlement retried')
+    assert.equal(await tab(noError), 0, 'the error goes while trying again')
+    await tab(`window.released = true`)
+    await until('the settlement', `dialog() === null && /The simulated settlement is posted/.test(document.body.innerText)`)
+    const done = await one(`api.store.read()`)
+    assert.deepEqual([money(done), done.tripSettlements[0].trip_id], [[47, 1, 1], id])
+
+    // A share rate: a failed save keeps the dialog, the error and what was typed; a retry saves it once.
+    await visit('/wallet/rates')
+    const rated = await saved()
+    const typed = `[document.querySelector('main form input').value, document.querySelector('main form select').value]`
+    await tab(`(() => { const select = document.querySelector('main form select')
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(select, 'airport_transfer')
+      select.dispatchEvent(new Event('change', { bubbles: true })); document.querySelector('main form input').focus(); return true })()`)
+    await tab.send('Input.insertText', { text: '87.5' })
+    await arm(true)
+    await click('Change rate')
+    await click('Change rate', 'dialog()')
+    await staysOpen('failing rate')
+    await failed('Change rate')
+    await click('Cancel', 'dialog()')
+    await until('the dialog to close', `dialog() === null`)
+    assert.deepEqual([await saved(), await tab(noError), await tab(typed)], [rated, 0, ['87.5', 'airport_transfer']])
+    await arm(true)
+    await click('Change rate')
+    await click('Change rate', 'dialog()')
+    await staysOpen('failing rate again')
+    await failed('Change rate')
+    assert.deepEqual(await tab(typed), ['87.5', 'airport_transfer'])
+    await arm(false)
+    await click('Change rate', 'dialog()')
+    await staysOpen('rate retried')
+    await tab(`window.released = true`)
+    await until('the rate to be saved', `dialog() === null && /is now 87.5% for new assignments/.test(document.body.innerText)`)
+    const rules = (await one(`api.store.read()`)).fareSplitRules.filter((r) => r.service_type === 'airport_transfer')
+    assert.deepEqual([rules.length, rules.filter((r) => r.is_active).map((r) => r.driver_share_bps), await tab(typed), await tab(noError)], [2, [8750], ['', 'airport_transfer'], 0])
+
+    // A reset that fails: this dialog stays open with the error, and can then be cancelled.
+    await visit('/dispatch')
+    const settled = await saved()
+    await tab(`window.failing = true`)
+    await click('Reset demo data')
+    await click('Reset', 'dialog()')
+    await staysOpen('failing reset')
+    await tab(`window.released = true`)
+    await until('the error in the dialog', `/The change was not saved/.test(dialog()?.querySelector('[role=alert]')?.innerText)`)
+    assert.deepEqual([await isOpen(), await tab(`button('Cancel', dialog()).disabled || button('Reset', dialog()).disabled`), await saved()], [true, false, settled])
+    await escape()
+    assert.equal(await tab(`dialog() === null`), true)
+    await tab.close()
+    return 'real key presses and clicks, on the settlement monitor, the share rates and the demo data reset'
   })
 
   await check('an existing backup cannot be replaced', async () => {

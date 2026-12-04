@@ -59,6 +59,8 @@ function RateForm({ rules, onSaved }: { rules: readonly FareSplitRule[]; onSaved
   const [asking, setAsking] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [saved, setSaved] = useState<string | null>(null)
+  /** Why the confirmed save failed. Shown in the dialog, which stays open for another try. */
+  const [failure, setFailure] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const sending = useRef(false)
   const current = rules.find((rule) => rule.service_type === service && rule.is_active)
@@ -66,6 +68,7 @@ function RateForm({ rules, onSaved }: { rules: readonly FareSplitRule[]; onSaved
   function ask(event: FormEvent) {
     event.preventDefault()
     setSaved(null)
+    setFailure(null)
     const bps = parseShare(share)
     setError(bps === null ? 'Enter a driver share above 0% and up to 100%, with at most two decimals.' : null)
     setAsking(bps)
@@ -75,10 +78,11 @@ function RateForm({ rules, onSaved }: { rules: readonly FareSplitRule[]; onSaved
     if (sending.current) return
     sending.current = true
     setBusy(true)
+    setFailure(null)
     void repository!.setRate(service, bps).then(
-      () => { setSaved(`${humanize(service)} is now ${formatShare(bps)} for new assignments.`); setShare(''); onSaved() },
-      (cause: unknown) => setError(cause instanceof Error ? cause.message : 'The rate was not saved.'),
-    ).finally(() => { sending.current = false; setBusy(false); setAsking(null) })
+      () => { setSaved(`${humanize(service)} is now ${formatShare(bps)} for new assignments.`); setShare(''); setAsking(null); onSaved() },
+      (cause: unknown) => setFailure(cause instanceof Error ? cause.message : 'The rate was not saved.'),
+    ).finally(() => { sending.current = false; setBusy(false) })
   }
 
   return (
@@ -105,6 +109,7 @@ function RateForm({ rules, onSaved }: { rules: readonly FareSplitRule[]; onSaved
       {asking !== null && (
         <ConfirmDialog title="Change the share rate?" confirmLabel="Change rate" tone="primary" busy={busy} onCancel={() => setAsking(null)} onConfirm={() => save(asking)}>
           <p>{humanize(service)}: {current && formatShare(current.driver_share_bps)} → {formatShare(asking)} for the driver. Trips already assigned are not affected.</p>
+          {failure && <div className="mt-3"><FormError message={failure} /></div>}
         </ConfirmDialog>
       )}
     </Card>

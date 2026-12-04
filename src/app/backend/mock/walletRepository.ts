@@ -84,6 +84,7 @@ export function createWallet(
             ...named(wallet.driver_id), ...earnings(wallet, tripSettlements),
           }))
           .sort((a, b) => a.driver_code.localeCompare(b.driver_code)),
+        // Newest first. Sorting is stable, so entries of the same moment stay in the order in which they are stored.
         ledger: walletTransactions.map(({ id, driver_id, wallet_kind, transaction_type, direction, amount_centavos, balance_after_centavos, trip_id, description, created_at }) => {
           const { driver_code, driver_name } = named(driver_id)
           return { id, driver_id, wallet_kind, transaction_type, direction, amount_centavos, balance_after_centavos, trip_id, description, created_at, driver_code, driver_name }

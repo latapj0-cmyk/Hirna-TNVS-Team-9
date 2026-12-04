@@ -10,6 +10,11 @@ const DATABASE = 'hirna.demo'
  */
 const DATABASE_VERSION = 2
 const STORE = 'documents'
+/**
+ * How long opening may take. It normally takes milliseconds. Only another tab that was suspended or is busy, and so
+ * neither lets go of an older version nor reports that it will not, can hold it up for good.
+ */
+export const OPEN_TIMEOUT_MS = 10_000
 
 /** What one transaction saves. Leave `save` out to change nothing. */
 export type Change<Result> = {
@@ -34,28 +39,51 @@ const unavailable = () => new RecordsError('storage',
 const newerDatabase = () => new RecordsError('newer_version',
   'The saved demo data comes from a newer version of this app. Update the app to open it. It cannot be changed or reset here.')
 const olderTab = () => new RecordsError('storage',
-  'Another open tab uses an older version of this app. Close it, then try again. Nothing was changed.')
+  'Another Hirna tab uses an older version of this app and holds the database open. Close or reload older Hirna tabs, then try again. Nothing was changed.')
+const tooSlow = () => new RecordsError('storage',
+  'The database did not open in time. Another Hirna tab may be holding it open. Close or reload older Hirna tabs, then try again. Nothing was changed.')
 const notSaved = () => new RecordsError('storage', 'The change was not saved: browser storage is full or blocked.')
 
+/**
+ * Ends once, with a connection or an error. The browser cannot be told to give up a request, so one that was reported
+ * as failed may still succeed later. Its handlers stay until then: the store must exist after an upgrade, and a
+ * connection that nobody waits for has to be closed, or it would hold up other tabs itself.
+ */
 function open(factory: () => IDBFactory, onLost: () => void): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    let settled = false
-    const fail = (error = unavailable()) => { settled = true; reject(error) }
     let request: IDBOpenDBRequest
-    try { request = factory().open(DATABASE, DATABASE_VERSION) } catch { return fail() }
+    try { request = factory().open(DATABASE, DATABASE_VERSION) } catch { return reject(unavailable()) }
+    let waiting = true
+    /** True for the first outcome only. */
+    const finish = () => {
+      const first = waiting
+      waiting = false
+      clearTimeout(timer)
+      return first
+    }
+    const fail = (error: RecordsError) => { if (finish()) reject(error) }
+    /** The request is over, so nothing more can come of it. */
+    const release = () => { request.onupgradeneeded = request.onblocked = request.onerror = request.onsuccess = null }
+    const timer = setTimeout(() => fail(tooSlow()), OPEN_TIMEOUT_MS)
+
     // From version 1 nothing is converted here: the documents stay, and storage.ts upgrades them.
     request.onupgradeneeded = () => {
       if (!request.result.objectStoreNames.contains(STORE)) request.result.createObjectStore(STORE)
     }
-    request.onerror = () => fail(request.error?.name === 'VersionError' ? newerDatabase() : unavailable())
     request.onblocked = () => fail(olderTab())
+    request.onerror = () => {
+      release()
+      fail(request.error?.name === 'VersionError' ? newerDatabase() : unavailable())
+    }
     request.onsuccess = () => {
+      release()
       const database = request.result
-      // A connection that arrives after the failure was reported would only get in the way.
-      if (settled || !database.objectStoreNames.contains(STORE)) {
+      if (!waiting) return database.close() // too late: the failure was already reported
+      if (!database.objectStoreNames.contains(STORE)) {
         database.close()
-        return fail()
+        return fail(unavailable())
       }
+      finish()
       // Another tab is deleting or upgrading the database, or the browser closed it: open again next time.
       database.onversionchange = () => { database.close(); onLost() }
       database.onclose = onLost

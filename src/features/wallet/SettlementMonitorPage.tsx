@@ -138,17 +138,24 @@ function SettlementCard({ trip, loading, onChanged, onClear }: { trip: Completed
   const state = SETTLEMENT_STATES[trip.settlement]
   const action = trip.settlement in ACTIONS ? trip.settlement as keyof typeof ACTIONS : null
 
-  /** One attempt per confirmation. Afterwards the saved state is read again, also after a failure. */
+  /**
+   * One attempt per confirmation. The dialog closes on success and stays open with the reason on failure. Trying again
+   * is safe: the keys of events and settlements come from the booking and trip, so nothing can be posted twice.
+   * Afterwards the saved state is read again, also after a failure.
+   */
   function run(kind: keyof typeof ACTIONS) {
     if (sending.current || !repository) return
     sending.current = true
     setBusy(true)
+    setFailure(null)
     const change = kind === 'awaiting_payment'
       ? repository.simulatePayment(trip.trip_id).then(({ recorded }) => (recorded ? 'The simulated payment event is recorded. The trip is not settled yet.' : 'The payment event was already recorded. Nothing changed.'))
       : repository.settle(trip.trip_id).then((result) => (result.posted ? 'The simulated settlement is posted.'
         : result.state === 'settled' ? 'The trip was already settled. Nothing changed.' : `Not settled. ${SETTLEMENT_STATES[result.state].detail}`))
-    void change.then(setNotice, (cause: unknown) => setFailure(cause instanceof Error ? cause.message : 'The change was not saved.'))
-      .finally(() => { sending.current = false; setBusy(false); setAsking(null); onChanged() })
+    void change.then(
+      (message) => { setNotice(message); setAsking(null) },
+      (cause: unknown) => setFailure(cause instanceof Error ? cause.message : 'The change was not saved.'),
+    ).finally(() => { sending.current = false; setBusy(false); onChanged() })
   }
 
   return (
@@ -161,7 +168,6 @@ function SettlementCard({ trip, loading, onChanged, onClear }: { trip: Completed
         <StatusBadge tone={state.tone} label={state.label} />
       </div>
       <p className="mb-3 text-sm text-slate-600">{state.detail}</p>
-      {failure && <div className="mb-3"><FormError message={failure} /></div>}
       {notice && <p role="status" className="mb-3 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-800">{notice}</p>}
       {action && (
         <div className="mb-4">
@@ -192,6 +198,7 @@ function SettlementCard({ trip, loading, onChanged, onClear }: { trip: Completed
         <ConfirmDialog title={ACTIONS[asking].title} confirmLabel={ACTIONS[asking].confirm} tone="primary" busy={busy} onCancel={() => setAsking(null)} onConfirm={() => run(asking)}>
           <Breakdown trip={trip} amounts={trip.amounts} />
           <p className="mt-3">{ACTIONS[asking].note}</p>
+          {failure && <div className="mt-3"><FormError message={failure} /></div>}
         </ConfirmDialog>
       )}
     </Card>
