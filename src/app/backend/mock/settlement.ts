@@ -6,7 +6,7 @@ import { paymentState } from '../../../features/dispatch/rules.ts'
 import type { Booking, Trip } from '../../../features/dispatch/types.ts'
 import { balanceOf, fareCentavos, isShareBps, isWhole, LEDGER_TYPES, SETTLEMENT_STATES, splitFare } from '../../../features/wallet/rules.ts'
 import type {
-  PaymentEvent, SentPaymentEvent, SettlementAmounts, SettlementEvent, SettlementState, TripSettlement, WalletTransaction,
+  AdjustmentEvent, IntegrationEvent, PaymentEvent, SentPaymentEvent, SettlementAmounts, SettlementEvent, SettlementState, TripSettlement, WalletTransaction,
 } from '../../../features/wallet/types.ts'
 import { RecordsError } from '../../../lib/records.ts'
 import { MOCK_CONFIRMED_BOOKING_ID, type DemoRecords } from './seed.ts'
@@ -51,7 +51,9 @@ function termsOf(trip: Trip, bookings: readonly Booking[]): Terms | 'not_complet
   } }
 }
 
-const isPaymentEvent = (event: PaymentEvent | SettlementEvent): event is PaymentEvent => event.direction === 'inbound'
+const isPaymentEvent = (event: IntegrationEvent): event is PaymentEvent => event.direction === 'inbound'
+/** The outbound events that belong to corrections. `correctionsAgree` checks them. */
+export const isAdjustmentEvent = (event: IntegrationEvent): event is AdjustmentEvent => event.event_type === 'wallet.adjustment.posted'
 const paymentEventOf = (bookingId: string, records: DemoRecords): PaymentEvent | undefined =>
   records.integrationEvents.filter(isPaymentEvent).find((event) => event.payload.external_booking_id === externalBookingId(bookingId))
 
@@ -79,7 +81,7 @@ export function settlementStatus(trip: Trip, records: DemoRecords): SettlementSt
     state: settled ? 'settled' : !event ? 'awaiting_payment'
       : amounts.direction === 'debit' && balance < amounts.change_centavos ? 'insufficient_prepaid_load' : 'ready_to_settle',
     amounts, balance_centavos: balance, payment_event: event, settled,
-    outbox_event: outbox && !isPaymentEvent(outbox) ? outbox : null,
+    outbox_event: outbox?.event_type === 'trip.settlement.posted' ? outbox : null,
   }
 }
 
@@ -257,7 +259,7 @@ export function postSettlement(records: DemoRecords, tripId: string, now: Date):
 const unique = (values: readonly unknown[]) => new Set(values).size === values.length
 
 /** Each rule on its own. Exported for the tests: in complete records the event IDs follow from the keys, so one rule hides the other. */
-export const eventsAreUnique = (events: readonly Pick<PaymentEvent | SettlementEvent, 'id' | 'idempotency_key'>[]): boolean =>
+export const eventsAreUnique = (events: readonly Pick<IntegrationEvent, 'id' | 'idempotency_key'>[]): boolean =>
   unique(events.map((event) => event.id)) && unique(events.map((event) => event.idempotency_key))
 
 function isSavedPaymentEvent(event: PaymentEvent, records: DemoRecords): boolean {
@@ -273,18 +275,19 @@ function isSavedPaymentEvent(event: PaymentEvent, records: DemoRecords): boolean
 /**
  * Every payment event fits its booking, and every settlement has exactly the ledger entry and outbox event that its
  * trip, booking, saved rate and payment event give. No trip entry or event is left over. Balances are checked by
- * `ledgerAgrees`, and the entries of top-ups by `topUpsAgree`.
+ * `ledgerAgrees`, the entries of top-ups by `topUpsAgree`, and the entries and events of corrections by
+ * `correctionsAgree`.
  */
 export function settlementsAgree(records: DemoRecords): boolean {
   const { integrationEvents: events, tripSettlements: settlements, trips, walletTransactions } = records
   if (!events.every(isObject) || !settlements.every(isObject)) return false
   const received = events.filter(isPaymentEvent)
-  const ledger = walletTransactions.filter((entry) => entry.transaction_type !== 'opening_balance' && entry.transaction_type !== 'top_up')
+  const ledger = walletTransactions.filter((entry) => LEDGER_TYPES[entry.transaction_type].owner === 'settlement')
   return eventsAreUnique(events)
     && received.every((event) => isSavedPaymentEvent(event, records))
     && unique(received.map((event) => event.payload.external_booking_id)) && unique(received.map((event) => event.payload.payment_reference))
     && unique(settlements.map((settlement) => settlement.trip_id))
-    && events.length - received.length === settlements.length
+    && events.length - received.length - events.filter(isAdjustmentEvent).length === settlements.length
     && ledger.length === settlements.filter((settlement) => settlement.wallet_transaction_id !== null).length
     && settlements.every((settlement) => {
       const trip = trips.find((candidate) => candidate.id === settlement.trip_id)

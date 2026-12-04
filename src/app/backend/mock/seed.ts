@@ -10,7 +10,7 @@ import type { BookingStatus, DocumentType, DriverStatus, PaymentMethod, ServiceT
 import { addDays, manilaDate, manilaDayStartIso } from '../../../utils/datetime.ts'
 import { driverEligibility } from '../../../features/drivers/rules.ts'
 import { currentShareRule, DEFAULT_SHARE_BPS, SERVICE_TYPES, WALLET_KINDS } from '../../../features/wallet/rules.ts'
-import type { DriverWallet, FareSplitRule, PaymentEvent, SettlementEvent, TripSettlement, WalletSetup, WalletTopUp, WalletTransaction } from '../../../features/wallet/types.ts'
+import type { DriverWallet, FareSplitRule, IntegrationEvent, TripSettlement, WalletCorrection, WalletSetup, WalletTopUp, WalletTransaction } from '../../../features/wallet/types.ts'
 
 /** The one digital booking with a MOCK payment confirmation: seed data only, no payment exists. */
 export const MOCK_CONFIRMED_BOOKING_ID = 'demo-booking-10'
@@ -19,10 +19,12 @@ export const MOCK_CONFIRMED_BOOKING_ID = 'demo-booking-10'
 export type Operations = { drivers: Driver[]; vehicles: Vehicle[]; bookings: Booking[]; trips: Trip[]; tripEvents: TripEvent[] }
 export type WalletRecords = { walletSetup: WalletSetup; fareSplitRules: FareSplitRule[]; driverWallets: DriverWallet[]; walletTransactions: WalletTransaction[] }
 /** Added in version 4. Both lists start empty: no settlement or event is ever made up for an existing trip. */
-export type SettlementRecords = { tripSettlements: TripSettlement[]; integrationEvents: (PaymentEvent | SettlementEvent)[] }
+export type SettlementRecords = { tripSettlements: TripSettlement[]; integrationEvents: IntegrationEvent[] }
 /** Added in version 5, empty: no top-up is ever made up for an existing driver. */
 export type TopUpRecords = { walletTopUps: WalletTopUp[] }
-export type DemoRecords = Operations & WalletRecords & SettlementRecords & TopUpRecords
+/** Added in version 6, empty. */
+export type CorrectionRecords = { walletCorrections: WalletCorrection[] }
+export type DemoRecords = Operations & WalletRecords & SettlementRecords & TopUpRecords & CorrectionRecords
 
 const OPENING_EARNED = 250_000
 const OPENING_LOAD = 80_000
@@ -73,7 +75,7 @@ export function seedRecords(now: Date): DemoRecords {
     const booking = operations.bookings.find((candidate) => candidate.id === trip.booking_id)
     return booking ? { ...trip, driver_share_bps: currentShareRule(wallets.fareSplitRules, booking.service_type)?.driver_share_bps ?? null } : trip
   })
-  return { ...operations, trips, ...wallets, tripSettlements: [], integrationEvents: [], walletTopUps: [] }
+  return { ...operations, trips, ...wallets, tripSettlements: [], integrationEvents: [], walletTopUps: [], walletCorrections: [] }
 }
 
 export function seedOperations(now: Date): Operations {

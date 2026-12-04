@@ -1,17 +1,18 @@
 // Wallet repository over browser storage, administrator only. It shows fictional balances, ledger entries and
 // settlements, keeps the share rates, runs the two simulated steps in settlement.ts and records the simulated top-ups
-// of topUps.ts. No money moves.
+// of topUps.ts and their corrections of corrections.ts. No money moves.
 // The first read may create the demo records or upgrade older ones, like a read by any other module. The
 // role check is demo behaviour only, not security.
 import { paymentState } from '../../../features/dispatch/rules.ts'
 import type { Trip } from '../../../features/dispatch/types.ts'
 import { fullName } from '../../../features/drivers/rules.ts'
-import { currentShareRule, isShareBps, SERVICE_TYPES } from '../../../features/wallet/rules.ts'
+import { currentShareRule, isShareBps, netCorrection, SERVICE_TYPES } from '../../../features/wallet/rules.ts'
 import type { CompletedTripSettlement, DriverWallet, TripSettlement, WalletRepository } from '../../../features/wallet/types.ts'
 import { RecordsError } from '../../../lib/records.ts'
 import type { Team9Role } from '../../../types/database.ts'
+import { postCorrection } from './corrections.ts'
 import type { DemoRecords } from './seed.ts'
-import { postSettlement, receivePaymentEvent, settlementStatus, simulatedPaymentEvent } from './settlement.ts'
+import { isAdjustmentEvent, postSettlement, receivePaymentEvent, settlementStatus, simulatedPaymentEvent } from './settlement.ts'
 import { find, newId } from './shared.ts'
 import type { RecordsStore } from './storage.ts'
 import { postTopUp } from './topUps.ts'
@@ -131,8 +132,9 @@ export function createWallet(
     },
     async getTopUps() {
       administrator()
-      const { drivers, driverWallets, walletTransactions, walletTopUps } = await store.read()
+      const { drivers, driverWallets, walletTransactions, walletTopUps, walletCorrections, integrationEvents } = await store.read()
       const balanceAfter = new Map(walletTransactions.map((entry) => [entry.id, entry.balance_after_centavos]))
+      const events = new Map(integrationEvents.filter(isAdjustmentEvent).map((event) => [event.id, event]))
       return {
         drivers: driverWallets.map(({ driver_id, prepaid_load_centavos }) => {
           const driver = find(drivers, driver_id, 'driver')
@@ -145,7 +147,14 @@ export function createWallet(
         }).sort((a, b) => a.driver_code.localeCompare(b.driver_code)),
         top_ups: walletTopUps.map(({ request_id: _requestId, ...topUp }) => {
           const driver = find(drivers, topUp.driver_id, 'driver')
-          return { ...topUp, driver_code: driver.driver_code, driver_name: fullName(driver), balance_after_centavos: balanceAfter.get(topUp.wallet_transaction_id) ?? 0 }
+          const corrections = walletCorrections.filter((correction) => correction.top_up_id === topUp.id)
+          return {
+            ...topUp, driver_code: driver.driver_code, driver_name: fullName(driver), balance_after_centavos: balanceAfter.get(topUp.wallet_transaction_id) ?? 0,
+            corrections: corrections.map(({ request_id: _id, ...correction }) => ({
+              ...correction, balance_after_centavos: balanceAfter.get(correction.wallet_transaction_id) ?? 0, outbox_event: events.get(correction.outbox_event_id) ?? null,
+            })),
+            net_correction_centavos: netCorrection(corrections),
+          }
         }).sort((a, b) => b.created_at.localeCompare(a.created_at)),
       }
     },
@@ -154,6 +163,13 @@ export function createWallet(
       return store.update((records) => {
         administrator() // the session can have changed while this waited for another tab
         return postTopUp(records, request, now())
+      })
+    },
+    async recordCorrection(request) {
+      administrator()
+      return store.update((records) => {
+        administrator()
+        return postCorrection(records, request, now())
       })
     },
   }

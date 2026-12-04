@@ -17,18 +17,18 @@ export type DriverWallet = {
 
 /**
  * Append-only. `opening_balance` is a fictional starting balance: not a trip, not earned and not settled. `top_up` is
- * written by a top-up and the other two by a settlement. `opening_balance` and `direction` exist in the mock only, not
- * in SQL.
+ * written by a top-up, the two corrections by a correction of a top-up, and the other two by a settlement.
+ * `opening_balance`, the corrections and `direction` exist in the mock only, not in SQL.
  */
 export type WalletTransaction = {
   id: string
   driver_id: string
   wallet_kind: WalletKind
-  transaction_type: 'opening_balance' | 'top_up' | 'trip_credit' | 'cash_commission_debit'
+  transaction_type: 'opening_balance' | 'top_up' | 'correction_credit' | 'correction_debit' | 'trip_credit' | 'cash_commission_debit'
   direction: 'credit' | 'debit'
   amount_centavos: number
   balance_after_centavos: number
-  /** Null for an opening balance and a top-up. */
+  /** Null for an opening balance, a top-up and a correction. */
   trip_id: string | null
   description: string
   created_at: string
@@ -59,6 +59,42 @@ export type WalletTopUp = {
 export type TopUpRequest = Pick<WalletTopUp, 'request_id' | 'driver_id' | 'amount_centavos' | 'external_reference' | 'reason'> & {
   /** How many top-ups of this driver the screen knew. Another number means that one was added since. */
   seen_top_ups: number
+}
+
+/**
+ * A SIMULATED correction of one top-up, recorded by the administrator. It is written together with its ledger entry,
+ * balance and queued Team 5 event, and never changed or removed. The top-up itself stays as it is. A mistaken correction
+ * is put right by another one of the same top-up.
+ */
+export type WalletCorrection = {
+  /** The transaction ID, made from the request ID. */
+  id: string
+  request_id: string
+  /** 1 for the first correction of the top-up. */
+  sequence: number
+  top_up_id: string
+  original_wallet_transaction_id: string
+  /** Every earlier correction of the same top-up, in order. */
+  prior_correction_ids: string[]
+  driver_id: string
+  /** `credit` adds prepaid load and `debit` takes it away. */
+  direction: 'credit' | 'debit'
+  amount_centavos: number
+  currency: 'PHP'
+  /** Names the mistake that is corrected. Used once per driver, whatever the spacing and letter case. */
+  issue_reference: string
+  reason: string
+  wallet_transaction_id: string
+  outbox_event_id: string
+  recorded_by: 'administrator'
+  created_at: string
+  simulated: true
+}
+
+/** What the administrator enters, and what the screen showed at that moment. */
+export type CorrectionRequest = Pick<WalletCorrection, 'request_id' | 'top_up_id' | 'direction' | 'amount_centavos' | 'issue_reference' | 'reason'> & {
+  /** How many corrections of this top-up the screen knew. Another number means that one was added since. */
+  seen_corrections: number
 }
 
 /** One rate and the time it applied. A change closes the current rule and adds a new one. */
@@ -146,6 +182,52 @@ export type SettlementEvent = {
   attempts: 0
   created_at: string
 }
+
+/**
+ * The demo outbox entry for Team 5 about a corrected top-up. PROVISIONAL: Team 5 has agreed neither the name nor the
+ * fields. Team 5 is not told of top-ups, so the event describes the original itself and is not a difference to post on
+ * its own. It is no top-up notice, payment or ledger posting. It stays queued: nothing here can send it.
+ */
+export type AdjustmentEvent = {
+  id: string
+  direction: 'outbound'
+  source_team: 'team9'
+  target_team: 'team5'
+  event_type: 'wallet.adjustment.posted'
+  schema_version: '1.0'
+  /** The top-up, so that all its corrections belong together. */
+  correlation_id: string
+  idempotency_key: string
+  occurred_at: string
+  payload: {
+    correction_id: string
+    sequence: number
+    original_type: 'top_up'
+    original_id: string
+    original_created_at: string
+    original_amount_centavos: number
+    original_notified_to_team5: false
+    direction: 'credit' | 'debit'
+    amount_centavos: number
+    /** The sum of all corrections of the top-up, below zero if more was taken away than added. */
+    net_before_centavos: number
+    net_after_centavos: number
+    /** The original and all its corrections together. */
+    effective_amount_centavos: number
+    driver_id: string
+    currency: 'PHP'
+    wallet_kind: 'prepaid_load'
+    wallet_transaction_id: string
+    simulated: true
+  }
+  simulated: true
+  provisional: true
+  status: 'queued'
+  attempts: 0
+  created_at: string
+}
+
+export type IntegrationEvent = PaymentEvent | SettlementEvent | AdjustmentEvent
 
 /** At most one per trip, written together with its ledger entry, balance and outbox event. Never changed. */
 export type TripSettlement = {
@@ -236,7 +318,17 @@ export type WalletOverview = {
   setup: Pick<WalletSetup, 'source' | 'created_at' | 'eligibility_reference_date'>
 }
 
-export type TopUpView = Omit<WalletTopUp, 'request_id'> & { driver_code: string; driver_name: string; balance_after_centavos: number }
+export type CorrectionView = Omit<WalletCorrection, 'request_id'> & { balance_after_centavos: number; outbox_event: AdjustmentEvent | null }
+
+export type TopUpView = Omit<WalletTopUp, 'request_id'> & {
+  driver_code: string
+  driver_name: string
+  balance_after_centavos: number
+  /** Oldest first. */
+  corrections: CorrectionView[]
+  /** Worked out from the corrections each time and never stored. */
+  net_correction_centavos: number
+}
 
 export type TopUpDriver = {
   driver_id: string
@@ -275,4 +367,9 @@ export type WalletRepository = {
   getTopUps: () => Promise<TopUpOverview>
   /** Adds a SIMULATED top-up to the prepaid load. `posted` is false if this very request was recorded before. */
   recordTopUp: (request: TopUpRequest) => Promise<{ posted: boolean; top_up_id: string }>
+  /**
+   * Adds a SIMULATED correction to a top-up, which itself stays as it is, and queues its Team 5 event. `posted` is false
+   * if this very request was recorded before.
+   */
+  recordCorrection: (request: CorrectionRequest) => Promise<{ posted: boolean; correction_id: string }>
 }

@@ -95,7 +95,7 @@ test('the list shows every driver with the load and last top-up, and the top-ups
   const { drivers, top_ups } = await app.wallet.getTopUps()
   assert.deepEqual(top_ups.map((row) => [row.amount_centavos, row.balance_after_centavos]), [[300, 2_600], [200, 2_300], [100, 2_100]])
   assert.deepEqual(Object.keys(top_ups[0]).sort(), [
-    'amount_centavos', 'balance_after_centavos', 'created_at', 'currency', 'driver_code', 'driver_id', 'driver_name', 'external_reference', 'id', 'reason', 'recorded_by', 'simulated', 'wallet_transaction_id'])
+    'amount_centavos', 'balance_after_centavos', 'corrections', 'created_at', 'currency', 'driver_code', 'driver_id', 'driver_name', 'external_reference', 'id', 'net_correction_centavos', 'reason', 'recorded_by', 'simulated', 'wallet_transaction_id'])
   assert.equal(drivers.length, 30)
   assert.deepEqual(drivers[5], {
     driver_id: 'demo-driver-6', driver_code: 'DEMO-D006', driver_name: 'Demo Driver 6', driver_status: 'qualified', prepaid_load_centavos: 2_600, top_up_count: 3,

@@ -1,8 +1,8 @@
-// Wallet rules: share rates, money in centavos, the fare split, top-up input and ledger consistency. Settling is in
-// mock/settlement.ts and recording a top-up in mock/topUps.ts.
+// Wallet rules: share rates, money in centavos, the fare split, top-up and correction input, correction limits
+// and ledger consistency. Settling is in mock/settlement.ts, and recording in mock/topUps.ts and mock/corrections.ts.
 import type { ServiceType } from '../../types/database.ts'
 import { formatPhp } from '../../utils/format.ts'
-import type { DriverWallet, FareSplitRule, SettlementState, WalletKind, WalletTopUp, WalletTransaction } from './types.ts'
+import type { DriverWallet, FareSplitRule, SettlementState, WalletCorrection, WalletKind, WalletTopUp, WalletTransaction } from './types.ts'
 
 export const SERVICE_TYPES: readonly ServiceType[] = ['city_ride', 'airport_transfer', 'intercity', 'parcel_delivery', 'metered_taxi']
 
@@ -79,15 +79,64 @@ export function topUpProblems(
   }
 }
 
-/** What each ledger type does. An opening balance exists for both balances. */
-export const LEDGER_TYPES: Record<WalletTransaction['transaction_type'], { label: string; direction: 'credit' | 'debit'; kinds: readonly WalletKind[] }> = {
-  opening_balance: { label: 'Fictional opening balance', direction: 'credit', kinds: WALLET_KINDS },
-  top_up: { label: 'Simulated top-up', direction: 'credit', kinds: ['prepaid_load'] },
-  trip_credit: { label: 'Simulated digital trip: driver share', direction: 'credit', kinds: ['earned_payout'] },
-  cash_commission_debit: { label: 'Simulated cash trip: platform commission', direction: 'debit', kinds: ['prepaid_load'] },
+/** What is wrong with a correction, by field. Used by the form, when one is recorded, and to check saved ones. The limits are separate. */
+export function correctionProblems(
+  { direction, amount_centavos, issue_reference, reason }: { [Key in 'direction' | 'amount_centavos' | 'issue_reference' | 'reason']: WalletCorrection[Key] | null },
+): Partial<Record<'direction' | 'amount' | 'issue_reference' | 'reason', string>> {
+  return {
+    ...(direction === 'credit' || direction === 'debit' ? {} : { direction: 'Choose whether load is added or taken away.' }),
+    ...(isWhole(amount_centavos, 1) ? {} : { amount: 'Enter an amount in pesos above zero, with at most two decimals.' }),
+    ...(typeof issue_reference === 'string' && issue_reference.trim() !== '' ? {} : { issue_reference: 'Enter a reference for the issue.' }),
+    ...(typeof reason === 'string' && reason.trim() !== '' ? {} : { reason: 'Enter a reason.' }),
+  }
 }
+
+/** What all corrections of a top-up come to: below zero if more was taken away than added. */
+export const netCorrection = (corrections: readonly Pick<WalletCorrection, 'direction' | 'amount_centavos'>[]): number =>
+  corrections.reduce((net, { direction, amount_centavos }) => net + (direction === 'credit' ? amount_centavos : -amount_centavos), 0)
+
+/**
+ * The most one further correction may add or take away. Together, the corrections of a top-up never exceed its original
+ * amount in either direction, and never raise it above the most a top-up can be.
+ */
+export const correctionLimits = (originalCentavos: number, netCentavos: number): Record<WalletCorrection['direction'], number> => ({
+  credit: Math.min(originalCentavos, TOP_UP_MAX_CENTAVOS - originalCentavos) - netCentavos,
+  debit: originalCentavos + netCentavos,
+})
+
+/** Why a correction of this size cannot be recorded, or null. It is refused in full and never made smaller to fit. */
+export function correctionRefusal(
+  originalCentavos: number, netCentavos: number, loadCentavos: number, { direction, amount_centavos }: Pick<WalletCorrection, 'direction' | 'amount_centavos'>,
+): string | null {
+  const limit = correctionLimits(originalCentavos, netCentavos)[direction]
+  if (amount_centavos > limit) {
+    return limit === 0 ? `Nothing more can be ${direction === 'credit' ? 'added to' : 'taken from'} this top-up.`
+      : `At most ${formatCentavos(limit)} more can be ${direction === 'credit' ? 'added to' : 'taken from'} this top-up.`
+  }
+  return direction === 'debit' && amount_centavos > loadCentavos
+    ? `The prepaid load is ${formatCentavos(loadCentavos)}. A correction cannot take more than that.` : null
+}
+
+/**
+ * What each ledger type does, and which kind of record owns its entries. An opening balance exists for both balances.
+ * Every entry has exactly one owner, whose check compares it.
+ */
+export const LEDGER_TYPES: Record<WalletTransaction['transaction_type'], {
+  label: string; direction: 'credit' | 'debit'; kinds: readonly WalletKind[]; owner: 'opening' | 'top_up' | 'correction' | 'settlement'
+}> = {
+  opening_balance: { label: 'Fictional opening balance', direction: 'credit', kinds: WALLET_KINDS, owner: 'opening' },
+  top_up: { label: 'Simulated top-up', direction: 'credit', kinds: ['prepaid_load'], owner: 'top_up' },
+  correction_credit: { label: 'Simulated top-up correction: load added', direction: 'credit', kinds: ['prepaid_load'], owner: 'correction' },
+  correction_debit: { label: 'Simulated top-up correction: load taken away', direction: 'debit', kinds: ['prepaid_load'], owner: 'correction' },
+  trip_credit: { label: 'Simulated digital trip: driver share', direction: 'credit', kinds: ['earned_payout'], owner: 'settlement' },
+  cash_commission_debit: { label: 'Simulated cash trip: platform commission', direction: 'debit', kinds: ['prepaid_load'], owner: 'settlement' },
+}
+export const CORRECTION_ENTRY = { credit: 'correction_credit', debit: 'correction_debit' } as const
 export const formatEntry = ({ direction, amount_centavos }: Pick<WalletTransaction, 'direction' | 'amount_centavos'>): string =>
   `${direction === 'credit' ? '+' : '−'}${formatCentavos(amount_centavos)}`
+/** A sum of entries, with its sign. */
+export const formatNet = (centavos: number): string =>
+  centavos === 0 ? formatCentavos(0) : formatEntry({ direction: centavos > 0 ? 'credit' : 'debit', amount_centavos: Math.abs(centavos) })
 
 export const SETTLEMENT_STATES: Record<SettlementState, { label: string; tone: 'good' | 'warn' | 'bad' | 'neutral'; detail: string }> = {
   not_completed: { label: 'Not completed', tone: 'neutral', detail: 'The ride has not been completed.' },

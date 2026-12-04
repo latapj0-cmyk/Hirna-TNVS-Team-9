@@ -1,5 +1,6 @@
 // Wallet access, and the list of completed trips. Balances, rates and driver records are in walletFoundation.test.ts,
-// payment events and settlement in walletSettlement.test.ts, top-ups in walletTopUps.test.ts.
+// payment events and settlement in walletSettlement.test.ts, top-ups in walletTopUps.test.ts, corrections in
+// walletCorrections.test.ts.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
@@ -10,11 +11,12 @@ import { RECORDS_KEY, type KeyValueStore } from '../src/app/backend/mock/storage
 import { canOpen, moduleByKey, moduleForPath, modulesFor } from '../src/app/modules.ts'
 import type { WalletRepository } from '../src/features/wallet/types.ts'
 import type { Team9Role } from '../src/types/database.ts'
-import { memory, NOW, refuses, setup, topUp } from './support/records.ts'
+import { correction, memory, NOW, refuses, setup, topUp } from './support/records.ts'
 
 const REFUSED: readonly (Team9Role | null)[] = ['operational_dispatcher', 'fleet_auditor', 'store_keeper', null]
 const wallet = moduleByKey('wallet')!
 const stored = (saved: Map<string, string>) => JSON.parse(saved.get(RECORDS_KEY)!) as { schemaVersion: number; data: DemoRecords }
+const TOP_UP = topUp()
 const METHODS: Record<keyof WalletRepository, (repository: WalletRepository) => Promise<unknown>> = {
   listCompletedTrips: (r) => r.listCompletedTrips(),
   getOverview: (r) => r.getOverview(),
@@ -23,7 +25,8 @@ const METHODS: Record<keyof WalletRepository, (repository: WalletRepository) => 
   simulatePayment: (r) => r.simulatePayment('demo-trip-3'),
   settle: (r) => r.settle('demo-trip-3'),
   getTopUps: (r) => r.getTopUps(),
-  recordTopUp: (r) => r.recordTopUp(topUp()),
+  recordTopUp: (r) => r.recordTopUp(TOP_UP),
+  recordCorrection: (r) => r.recordCorrection(correction(`top-up-${TOP_UP.request_id}`)),
 }
 
 /** Every storage call is recorded, so a refused call can be shown to touch nothing. */
@@ -66,7 +69,7 @@ test('every wallet route belongs to the module and is wrapped in its guard', () 
   assert.deepEqual([...app.matchAll(/path="(\/wallet[^"]*)"/g)].map((match) => match[1]), ['/wallet/settlements', '/wallet/top-ups', '/wallet/rates'])
 })
 
-test('the repository offers the two simulated steps and top-ups, and no edit, deletion, correction, refund, reversal, payout or delivery', () => {
+test('the repository offers the two simulated steps, top-ups and corrections, and no edit, deletion, adjustment, refund, reversal, payout or delivery', () => {
   assert.deepEqual(Object.keys(setup().wallet).sort(), Object.keys(METHODS).sort())
 })
 
@@ -222,8 +225,8 @@ test('the wallet makes no network request', async () => {
     globalThis.fetch = original
   }
   assert.equal(requests, 0)
-  for (const file of ['app/backend/mock/walletRepository.ts', 'app/backend/mock/topUps.ts', 'app/backend/mock/documentStore.ts', 'features/wallet/types.ts', 'features/wallet/rules.ts',
-    'features/wallet/parts.tsx', 'features/wallet/WalletPage.tsx', 'features/wallet/RatePolicyPage.tsx', 'features/wallet/SettlementMonitorPage.tsx', 'features/wallet/TopUpsPage.tsx']) {
+  for (const file of ['app/backend/mock/walletRepository.ts', 'app/backend/mock/topUps.ts', 'app/backend/mock/corrections.ts', 'app/backend/mock/documentStore.ts', 'features/wallet/types.ts', 'features/wallet/rules.ts',
+    'features/wallet/parts.tsx', 'features/wallet/WalletPage.tsx', 'features/wallet/RatePolicyPage.tsx', 'features/wallet/SettlementMonitorPage.tsx', 'features/wallet/TopUpsPage.tsx', 'features/wallet/CorrectionCard.tsx']) {
     const source = readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8')
     assert.doesNotMatch(source, /supabase|fetch\(|XMLHttpRequest|WebSocket/i, file)
   }
@@ -231,5 +234,5 @@ test('the wallet makes no network request', async () => {
 
 test('the module lists what is not built', () => {
   const missing = wallet.notBuilt!.join(' ')
-  for (const word of [/payment confirmation/, /Meter readings/, /Real top-up payments/, /Corrections/, /refunds/, /Payout/, /Delivery to Team 5/]) assert.match(missing, word)
+  for (const word of [/payment confirmation/, /Meter readings/, /Real top-up payments/, /Adjustments that do not correct a top-up/, /refunds/, /Payout/, /Delivery to Team 5/]) assert.match(missing, word)
 })

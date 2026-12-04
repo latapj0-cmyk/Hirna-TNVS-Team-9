@@ -123,7 +123,17 @@ Ride, payment, settlement and vehicle availability are separate states (`trips.s
 3. Insert the immutable wallet ledger entry and the unique `trip_settlements` row.
 4. Add the outbound Team 5 outbox event.
 
-Driver wallets change only through verified settlement or an audited Administrator top-up. A top-up (mock mode only) credits Prepaid Load, requires a reason, and saves the balance, an immutable ledger entry and the top-up record together; repeating it must never credit twice. Completion, cash collection, payment confirmation and settlement must be safe to repeat and must never create a second ledger entry, settlement or outbox event.
+Driver wallets change only through verified settlement, an audited Administrator top-up, or an audited Administrator correction of a top-up. A top-up (mock mode only) credits Prepaid Load, requires a reason, and saves the balance, an immutable ledger entry and the top-up record together; repeating it must never credit twice.
+
+A correction (mock mode only) applies to an existing top-up and to nothing else, and never changes the top-up or its ledger entry:
+- It adds or takes away Prepaid Load with its own immutable ledger entry, and references the top-up and every earlier correction of it. It requires a reason and an issue reference.
+- All corrections of one top-up together may add or take away at most its original amount, and may not raise it above ₱50,000. Limits are worked out from the saved records, never from totals the caller sends. A correction that is too large, or takes more than the current Prepaid Load, is refused in full.
+- An issue reference is used once per driver, across all top-ups and their corrections, ignoring letter case and extra whitespace, even after the correction was undone.
+- The correction, ledger entry, balance and queued Team 5 event are saved together or not at all; repeating a request must never post twice.
+
+Not implemented: adjustments that do not correct a top-up, and settlement refunds and reversals.
+
+Completion, cash collection, payment confirmation and settlement must be safe to repeat and must never create a second ledger entry, settlement or outbox event.
 Do not call Team 5 directly from a browser transaction. Persist an outbox event and let a server-side Edge Function/worker deliver and retry it.
 
 ### 6.3 Closed-loop maintenance and stock requisition
@@ -146,6 +156,7 @@ Never expose driver private documents or wallet account numbers to Team 10.
 Outbound events:
 - `driver.payout.requested`: driver reference, amount, currency, payout method/account token (never raw credentials), idempotency key.
 - `trip.settlement.posted`: trip/booking references, gross fare, driver net share, platform fee, payment method, wallet ledger references and settlement timestamp.
+- `wallet.adjustment.posted`: **provisional, mock mode only, awaiting Team 5 contract approval.** Queued by a top-up correction and never delivered; do not implement its delivery. It carries `original_notified_to_team5: false`, because a top-up itself queues no event, and never the typed reason or issue reference.
 Team 5 owns AP/disbursement and General Ledger posting. Team 9 records delivery status and external references; it does not claim Team 5 has posted until an acknowledgement arrives.
 
 ### Team 6 — Supply Chain

@@ -13,11 +13,12 @@ import { humanize } from '../../utils/format.ts'
 import { MasterDetail, TableSection } from '../dispatch/components.tsx'
 import { useSelection } from '../dispatch/useSelection.ts'
 import { Details, FormError, LoadState } from '../records/shared.tsx'
+import { CorrectionCard, type CorrectionDraft } from './CorrectionCard.tsx'
 import { WalletHeader } from './parts.tsx'
 import { cleanReference, formatCentavos, parsePesos, TOP_UP_MAX_CENTAVOS, TOP_UP_MIN_CENTAVOS, topUpProblems, WALLET_KIND_LABELS } from './rules.ts'
 import type { TopUpDriver, TopUpOverview, TopUpView } from './types.ts'
 
-const COLUMNS = ['Recorded', 'Driver', 'Amount', 'Load after', 'Reference', 'Reason']
+const COLUMNS = ['Recorded', 'Driver', 'Amount', 'After corrections', 'Reference', 'Reason']
 
 type Draft = { request_id: string; driver_id: string; amount: string; external_reference: string; reason: string }
 /** The request ID belongs to what is typed. It stays the same until the top-up is recorded, so a retry cannot add a second one. */
@@ -29,11 +30,14 @@ export function TopUpsPage() {
   const { selectedId, select, clear, inspector } = useSelection()
   // Kept here, so that it survives a failed reload of the list.
   const [draft, setDraft] = useState(emptyDraft)
+  /** By top-up, so that one is never sent for another. */
+  const [corrections, setCorrections] = useState<Record<string, CorrectionDraft | undefined>>({})
   const selected = data?.top_ups.find((topUp) => topUp.id === selectedId)
+  const owner = data?.drivers.find((driver) => driver.driver_id === selected?.driver_id)
 
   return (
     <>
-      <WalletHeader view="/wallet/top-ups" title="Top-ups" description="Simulated additions to a driver's prepaid load." />
+      <WalletHeader view="/wallet/top-ups" title="Top-ups" description="Simulated additions to a driver's prepaid load, and their corrections." />
       <LoadState loading={loading} error={error} hasData={!!data} onRetry={reload} />
       {data && !error && (
         <MasterDetail
@@ -41,11 +45,17 @@ export function TopUpsPage() {
           detail={(
             <div className="space-y-4">
               {selected && <TopUpDetail topUp={selected} onClear={clear} />}
+              {selected && owner && (
+                <CorrectionCard
+                  key={selected.id} topUp={selected} loadCentavos={owner.prepaid_load_centavos} typed={corrections[selected.id]}
+                  onDraft={(next) => setCorrections((all) => ({ ...all, [selected.id]: next }))} onChanged={reload}
+                />
+              )}
               <TopUpForm drivers={data.drivers} draft={draft} onDraft={setDraft} onChanged={reload} />
             </div>
           )}
         >
-          <TableSection title="Recorded top-ups" description="Simulated: no payment was received. Top-ups are only ever added, never changed or removed.">
+          <TableSection title="Recorded top-ups" description="Simulated: no payment was received. Top-ups are only ever added, never changed or removed. Select one to correct it.">
             {data.top_ups.length === 0 ? <EmptyState message="No top-up has been recorded." /> : <TopUpTable topUps={data.top_ups} selectedId={selectedId} onSelect={select} />}
           </TableSection>
         </MasterDetail>
@@ -62,7 +72,7 @@ function TopUpTable({ topUps, selectedId, onSelect }: { topUps: TopUpOverview['t
         id: topUp.id,
         cells: [
           formatDateTime(topUp.created_at), `${topUp.driver_code} · ${topUp.driver_name}`, formatCentavos(topUp.amount_centavos),
-          formatCentavos(topUp.balance_after_centavos), topUp.external_reference ?? '—', topUp.reason,
+          formatCentavos(topUp.amount_centavos + topUp.net_correction_centavos), topUp.external_reference ?? '—', topUp.reason,
         ],
       }))}
       filters={['Driver']} selectedId={selectedId} onSelect={(row) => onSelect(row.id)}
@@ -169,7 +179,7 @@ function TopUpForm({ drivers, draft, onDraft, onChanged }: { drivers: readonly T
       <ul className="mt-4 list-disc space-y-1 border-t border-slate-200 pt-3 pl-5 text-xs text-slate-500">
         <li>A driver of any status can be topped up. A top-up changes no driver or vehicle status and makes nobody eligible for dispatch.</li>
         <li>Trips that wait for prepaid load are not settled by it. Retry them in the settlement monitor.</li>
-        <li>A recorded top-up cannot be edited or deleted. Corrections are not built yet.</li>
+        <li>A recorded top-up cannot be edited or deleted. To put a mistake right, select it in the list and record a correction.</li>
       </ul>
 
       {asking !== null && driver && (

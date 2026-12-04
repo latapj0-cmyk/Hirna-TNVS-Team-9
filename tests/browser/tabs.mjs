@@ -66,6 +66,7 @@ const PREPARE = `(async () => {
     try { return await api.request('Listing the keys', database.transaction('documents').objectStore('documents').getAllKeys()) } finally { database.close() }
   }
   api.topUp = (change) => ({ request_id: crypto.randomUUID(), driver_id: 'demo-driver-6', amount_centavos: 50_000, external_reference: null, reason: 'Sample', seen_top_ups: 0, ...change })
+  api.correction = (id, change) => ({ request_id: crypto.randomUUID(), top_up_id: id, direction: 'debit', amount_centavos: 10_000, issue_reference: 'A-1', reason: 'Sample', seen_corrections: 0, ...change })
   api.settle = async (calls) => { const done = await Promise.allSettled(calls); return [done.filter((d) => d.status === 'fulfilled').length, done.filter((d) => d.status === 'rejected').map((d) => d.reason.code ?? String(d.reason))] }
   api.ride = async (booking, driver = 'demo-driver-2', vehicle = 'demo-vehicle-1') => {
     const id = await api.r.dispatch.assign(booking, driver, vehicle)
@@ -73,7 +74,7 @@ const PREPARE = `(async () => {
     await api.r.dispatch.complete(id, (await api.r.vehicles.get(vehicle)).full.current_odometer_km + 10)
     return id
   }
-  /** A database as an older build creates it (version 1 for B1a, 2 for B1b), with this text as its document. */
+  /** A database as an older build creates it (version 1 for B1a, 2 for B1b, 3 for B2-A), with this text as its document. */
   api.oldDatabase = async (text, version = 1) => {
     const database = await api.request('Creating an older database', indexedDB.open('hirna.demo', version), (created) => created.createObjectStore('documents').put(text, 'records'))
     database.close()
@@ -137,11 +138,14 @@ const together = (tabs, work) => {
 }
 const wipe = (tab) => tab(`(localStorage.removeItem('hirna.demo.records'), api.request('Deleting the database', indexedDB.deleteDatabase('hirna.demo')).then(() => true))`)
 /** Version 3 as B1a saved it, with spacing the app would not write itself. */
-const V3 = `(() => { const { tripSettlements, integrationEvents, walletTopUps, ...data } = api.seedRecords(new Date()); data.drivers[0].notes = 'edited ₱'
+const V3 = `(() => { const { tripSettlements, integrationEvents, walletTopUps, walletCorrections, ...data } = api.seedRecords(new Date()); data.drivers[0].notes = 'edited ₱'
   return JSON.stringify({ schemaVersion: 3, data }, null, 1) })()`
 /** Version 4 as B1b saved it, with a settled trip. */
 const V4 = `(async () => { await api.store.read(); const id = await api.ride('demo-booking-10'); await api.r.wallet.simulatePayment(id); await api.r.wallet.settle(id)
-  const { walletTopUps, ...data } = await api.store.read(); return JSON.stringify({ schemaVersion: 4, data }, null, 1) })()`
+  const { walletTopUps, walletCorrections, ...data } = await api.store.read(); return JSON.stringify({ schemaVersion: 4, data }, null, 1) })()`
+/** Version 5 as B2-A saved it, with a top-up. */
+const V5 = `(async () => { await api.r.wallet.recordTopUp(api.topUp())
+  const { walletCorrections, ...data } = await api.store.read(); return JSON.stringify({ schemaVersion: 5, data }, null, 1) })()`
 /** The browser refuses the save (put) or backup (add), or the finished transaction is undone (abort), during this call. */
 const refusing = (failing, call) => `(async () => {
   const P = IDBObjectStore.prototype, original = { put: P.put, add: P.add }
@@ -386,17 +390,17 @@ try {
     return 'for both steps: refused at the save, undone at the end, and tab closed 3 times'
   })
 
-  await check('version 3 in a B1a database, opened by both tabs at once: one upgrade, exact backup, three empty lists added', async () => {
+  await check('version 3 in a B1a database, opened by both tabs at once: one upgrade, exact backup, four empty lists added', async () => {
     for (let round = 0; round < 20; round += 1) {
       await wipe(one)
       const raw = await one(V3)
       await one(`api.oldDatabase(${JSON.stringify(raw)})`)
       const [a, b] = await together(tabs, () => `api.store.read()`)
       assert.deepEqual(a, b)
-      assert.deepEqual(a, { ...JSON.parse(raw).data, tripSettlements: [], integrationEvents: [], walletTopUps: [] })
+      assert.deepEqual(a, { ...JSON.parse(raw).data, tripSettlements: [], integrationEvents: [], walletTopUps: [], walletCorrections: [] })
       assert.deepEqual(await one(`api.keys()`), ['records', 'records.v3-1'])
       assert.equal(await two(`api.docs.read('records.v3-1')`), raw)
-      assert.equal(JSON.parse(await two(`api.docs.read('records')`)).schemaVersion, 5)
+      assert.equal(JSON.parse(await two(`api.docs.read('records')`)).schemaVersion, 6)
     }
     return '20 of 20 rounds'
   })
@@ -415,26 +419,30 @@ try {
     return 'refused at the save, at the backup, at the end of the transaction, and by closing the tab'
   })
 
-  await check('version 4 in a B1b database, opened by both tabs at once: one upgrade, exact backup, one empty list added, also after a failure', async () => {
-    await wipe(one)
-    const raw = await one(V4)
-    const data = JSON.parse(raw).data
-    assert.deepEqual(money(data), [47, 1, 1])
-    for (let round = 0; round < 10; round += 1) {
+  for (const [version, name, fixture, database, lists] of [
+    [4, 'B1b', V4, 2, { walletTopUps: [], walletCorrections: [] }], [5, 'B2-A', V5, 3, { walletCorrections: [] }],
+  ]) {
+    await check(`version ${version} in a ${name} database, opened by both tabs at once: one upgrade, exact backup, only empty lists added, also after a failure`, async () => {
       await wipe(one)
-      await one(`api.oldDatabase(${JSON.stringify(raw)}, 2)`)
-      const failing = ['put', 'add', 'abort', 'close'][round]
-      if (failing) {
-        if (failing === 'close') await closeDuring('api.store.read()')
-        else assert.notEqual(await one(refusing(failing, 'api.store.read()')), 'no error')
-        assert.deepEqual([await one(`api.keys()`), await one(`api.docs.read('records')`)], [['records'], raw], failing)
+      const raw = await one(fixture)
+      const data = JSON.parse(raw).data
+      assert.deepEqual([money(data), data.walletTopUps?.length], version === 4 ? [[47, 1, 1], undefined] : [[47, 0, 0], 1])
+      for (let round = 0; round < 10; round += 1) {
+        await wipe(one)
+        await one(`api.oldDatabase(${JSON.stringify(raw)}, ${database})`)
+        const failing = ['put', 'add', 'abort', 'close'][round]
+        if (failing) {
+          if (failing === 'close') await closeDuring('api.store.read()')
+          else assert.notEqual(await one(refusing(failing, 'api.store.read()')), 'no error')
+          assert.deepEqual([await one(`api.keys()`), await one(`api.docs.read('records')`)], [['records'], raw], failing)
+        }
+        const [a, b] = await together(tabs, () => `api.store.read()`)
+        assert.deepEqual([a, b], [{ ...data, ...lists }, { ...data, ...lists }])
+        assert.deepEqual([await one(`api.keys()`), await two(`api.docs.read('records.v${version}-1')`), JSON.parse(await two(`api.docs.read('records')`)).schemaVersion], [['records', `records.v${version}-1`], raw, 6])
       }
-      const [a, b] = await together(tabs, () => `api.store.read()`)
-      assert.deepEqual([a, b], [{ ...data, walletTopUps: [] }, { ...data, walletTopUps: [] }])
-      assert.deepEqual([await one(`api.keys()`), await two(`api.docs.read('records.v4-1')`), JSON.parse(await two(`api.docs.read('records')`)).schemaVersion], [['records', 'records.v4-1'], raw, 5])
-    }
-    return '10 of 10 rounds, 4 of them after an upgrade that was refused, undone or cut off'
-  })
+      return '10 of 10 rounds, 4 of them after an upgrade that was refused, undone or cut off'
+    })
+  }
 
   await check('both tabs record the same top-up, then two that look alike, then one while the other settles: nothing twice, nothing lost', async () => {
     for (let round = 0; round < 15; round += 1) {
@@ -472,30 +480,115 @@ try {
     return '15 of 15 rounds'
   })
 
-  await check('a refused save or a closed tab leaves a top-up complete or absent, and the same request then works once', async () => {
+  await check('both tabs record the same correction, then one issue twice, then one while the other settles: nothing twice, nothing lost, the load never below zero', async () => {
+    let settledFirst = 0
+    for (let round = 0; round < 15; round += 1) {
+      await wipe(one)
+      const trip = await one(`api.ride('demo-booking-4', 'demo-driver-6')`) // a fee of ₱24 against ₱20
+      await one(`api.r.wallet.simulatePayment('${trip}')`)
+      const { top_up_id: id } = await one(`api.r.wallet.recordTopUp(api.topUp({ amount_centavos: 10_000 }))`)
+      const { top_up_id: other } = await one(`api.r.wallet.recordTopUp(api.topUp({ amount_centavos: 10_000, seen_top_ups: 1 }))`) // ₱220
+      const request = JSON.stringify(await one(`api.correction('${id}', { amount_centavos: 9_500 })`))
+      const same = (await together(tabs, () => `Promise.all([1, 2, 3].map(() => api.r.wallet.recordCorrection(${request})))`)).flat()
+      assert.deepEqual([same.filter((r) => r.posted).length, new Set(same.map((r) => r.correction_id)).size], [1, 1])
+      // One issue, spelled differently and through two top-ups, of which each tab knows the latest state.
+      const issue = await together(tabs, (t) => `api.settle([api.r.wallet.recordCorrection(api.correction('${other}', { issue_reference: '${['Case 2', ' case  2 '][t]}', amount_centavos: 5_000 }))])`)
+      assert.deepEqual(issue.sort((a, b) => b[0] - a[0]), [[1, []], [0, ['invalid']]])
+      assert.deepEqual(await two(`api.settle([api.r.wallet.recordCorrection(api.correction('${id}', { issue_reference: 'CASE 2', amount_centavos: 1, seen_corrections: 1 }))])`), [0, ['invalid']])
+      // Different issues that both fit the limit and the load, but the second tab did not see the first one.
+      const late = await together(tabs, (t) => `api.settle([api.r.wallet.recordCorrection(api.correction('${id}', { issue_reference: 'B-${t}', amount_centavos: 200, seen_corrections: 1 }))])`)
+      assert.deepEqual(late.sort((a, b) => b[0] - a[0]), [[1, []], [0, ['blocked']]])
+      // ₱73 is left. The correction takes ₱50 and the settlement ₱24, so only one of them fits.
+      const call = (t) => (t === round % 2 ? `api.r.wallet.settle('${trip}').then((r) => r.posted)`
+        : `api.r.wallet.recordCorrection(api.correction('${other}', { issue_reference: 'C', amount_centavos: 5_000, seen_corrections: 1 })).then((r) => r.posted, (e) => e.code)`)
+      const results = await together(tabs, call)
+      const settled = results[round % 2]
+      settledFirst += Number(settled)
+      assert.equal(results[1 - (round % 2)], settled ? 'blocked' : true)
+      const records = await two(`api.store.read()`)
+      const corrections = settled ? 3 : 4
+      assert.deepEqual([records.walletCorrections.length, records.walletTransactions.length, records.integrationEvents.length, records.tripSettlements.length],
+        [corrections, 48 + corrections + Number(settled), 1 + corrections + Number(settled), Number(settled)])
+      assert.equal(records.driverWallets[5].prepaid_load_centavos, 7_300 - (settled ? 2_400 : 5_000))
+    }
+    return `15 of 15 rounds; the settlement came first ${settledFirst} times`
+  })
+
+  await check('a settlement and a correction wait for each other in two tabs, in both orders: the second one sees what the first one saved', async () => {
+    /** The first tab holds its transaction until the second one has asked for its own, so the order is certain. */
+    const inOrder = async (first, a, second, b) => {
+      const start = (call) => `window.outcome = null; void ${call}.then((r) => r, (e) => ({ code: e.code, fields: Object.keys(e.fields) })).then((r) => { window.outcome = r })`
+      await second(`api.store.read()`) // connected, so that it only has to wait for the transaction
+      await first(`(() => { const P = IDBObjectStore.prototype, keys = P.getAllKeys; window.holding = window.released = false
+        P.getAllKeys = function () { P.getAllKeys = keys; const request = keys.call(this)
+          const spin = () => { this.get('x').onsuccess = () => { window.holding = true; if (!window.released) spin() } }
+          spin(); return request }
+        ${start(a)}; return true })()`)
+      for (let i = 0; i < 100 && !(await first(`window.holding`)); i += 1) await sleep(20)
+      await second(`(() => { const P = IDBDatabase.prototype, begin = P.transaction; window.asked = false
+        P.transaction = function (...args) { P.transaction = begin; const transaction = begin.apply(this, args); window.asked = args[1]; return transaction }
+        ${start(b)}; return true })()`)
+      for (let i = 0; i < 100 && !(await second(`window.asked`)); i += 1) await sleep(20)
+      await sleep(200)
+      assert.deepEqual([await first(`[window.holding, window.outcome]`), await second(`[window.asked, window.outcome]`)], [[true, null], ['readwrite', null]], 'both are under way and neither is done')
+      await first(`window.released = true`)
+      const result = async (tab) => { for (let i = 0; i < 100 && !(await tab(`window.outcome`)); i += 1) await sleep(20); return tab(`window.outcome`) }
+      return [await result(first), await result(second)]
+    }
+    const refused = { code: 'blocked', fields: ['amount'] }, waiting = { posted: false, state: 'insufficient_prepaid_load' }, settled = { posted: true, state: 'settled' }
+    // A fee of ₱24. With ₱74 of load, only one of the fee and −₱54 fits; with ₱23, the fee fits only after +₱1.
+    const cases = [
+      { amount: 5_400, direction: 'debit', change: 5_400, order: 'settlement', results: [settled, refused], load: 5_000, counts: [1, 0] },
+      { amount: 5_400, direction: 'debit', change: 5_400, order: 'correction', results: ['posted', waiting], load: 2_000, counts: [0, 1] },
+      { amount: 300, direction: 'credit', change: 100, order: 'settlement', results: [waiting, 'posted'], load: 2_400, counts: [0, 1] },
+      { amount: 300, direction: 'credit', change: 100, order: 'correction', results: ['posted', settled], load: 0, counts: [1, 1] },
+    ]
+    for (const { amount, direction, change, order, results, load, counts } of cases) {
+      for (const [first, second] of [[one, two], [two, one]]) {
+        const name = `${direction}, ${order} first`
+        await wipe(one)
+        const trip = await one(`api.ride('demo-booking-4', 'demo-driver-6')`)
+        await one(`api.r.wallet.simulatePayment('${trip}')`)
+        const { top_up_id: id } = await one(`api.r.wallet.recordTopUp(api.topUp({ amount_centavos: ${amount} }))`)
+        const calls = [`api.r.wallet.settle('${trip}')`, `api.r.wallet.recordCorrection(api.correction('${id}', { direction: '${direction}', amount_centavos: ${change} }))`]
+        if (order === 'correction') calls.reverse()
+        const done = await inOrder(first, calls[0], second, calls[1])
+        assert.deepEqual(done.map((r) => (r?.correction_id && r.posted ? 'posted' : r)), results, name)
+        const records = await one(`api.store.read()`)
+        const [settlements, corrections] = counts
+        assert.deepEqual([records.driverWallets[5].prepaid_load_centavos, records.tripSettlements.length, records.walletCorrections.length, records.walletTransactions.length, records.integrationEvents.length],
+          [load, settlements, corrections, 47 + settlements + corrections, 1 + settlements + corrections], name)
+      }
+    }
+    return '8 of 8: settlement first and correction first, taking load away and adding it, with either tab first'
+  })
+
+  await check('a refused save or a closed tab leaves a top-up or a correction complete or absent, and the same request then works once', async () => {
     await wipe(one)
     await one(`api.store.read()`)
-    const request = JSON.stringify(await one(`api.topUp()`))
-    const call = `api.r.wallet.recordTopUp(${request})`
-    const before = await one(`api.docs.read('records')`)
-    for (const failing of ['put', 'abort', 'close']) {
-      if (failing === 'close') await closeDuring(call)
-      else assert.notEqual(await one(refusing(failing, call)), 'no error')
-      assert.equal(await two(`api.docs.read('records')`), before, failing)
+    const topUp = await one(`api.topUp()`)
+    for (const [method, request] of [['recordTopUp', topUp], ['recordCorrection', await one(`api.correction('top-up-${topUp.request_id}')`)]]) {
+      const call = `api.r.wallet.${method}(${JSON.stringify(request)})`
+      const before = await one(`api.docs.read('records')`)
+      for (const failing of ['put', 'abort', 'close']) {
+        if (failing === 'close') await closeDuring(call)
+        else assert.notEqual(await one(refusing(failing, call)), 'no error')
+        assert.equal(await two(`api.docs.read('records')`), before, `${method} ${failing}`)
+      }
+      assert.deepEqual([(await one(call)).posted, (await two(call)).posted], [true, false])
     }
-    assert.deepEqual([(await one(call)).posted, (await two(call)).posted], [true, false])
     const records = await one(`api.store.read()`)
-    assert.deepEqual([records.walletTopUps.length, records.walletTransactions.length, records.driverWallets[5].prepaid_load_centavos], [1, 47, 52_000])
+    assert.deepEqual([records.walletTopUps.length, records.walletCorrections.length, records.walletTransactions.length, records.integrationEvents.length, records.driverWallets[5].prepaid_load_centavos], [1, 1, 48, 1, 42_000])
   })
 
   await check('a client that asks for an older database version is refused by the browser and can touch nothing', async () => {
     const before = [await one(`api.docs.read('records')`), await one(`api.keys()`)]
     const open = (version) => `new Promise((done) => { const r = indexedDB.open('hirna.demo', ${version}); r.onerror = () => done(r.error.name); r.onblocked = () => done('blocked'); r.onsuccess = () => { r.result.close(); done('opened') } })`
-    assert.deepEqual([await two(open(1)), await two(open(2)), await two(open(3))], ['VersionError', 'VersionError', 'opened'])
+    assert.deepEqual([await two(open(1)), await two(open(2)), await two(open(3)), await two(open(4))], ['VersionError', 'VersionError', 'VersionError', 'opened'])
     assert.deepEqual([await one(`api.docs.read('records')`), await one(`api.keys()`)], before)
     // The same protection applies to this build when a later one has raised the version.
-    await one(`api.request('Opening database version 4', indexedDB.open('hirna.demo', 4)).then((database) => { database.close(); return true })`)
-    assert.deepEqual(await two(`api.settle([api.r.drivers.list(), api.r.wallet.setRate('city_ride', 8000), api.r.wallet.recordTopUp(api.topUp()), api.r.reset()])`), [0, ['newer_version', 'newer_version', 'newer_version', 'newer_version']])
+    await one(`api.request('Opening database version 5', indexedDB.open('hirna.demo', 5)).then((database) => { database.close(); return true })`)
+    assert.deepEqual(await two(`api.settle([api.r.drivers.list(), api.r.wallet.setRate('city_ride', 8000), api.r.wallet.recordTopUp(api.topUp()), api.r.wallet.recordCorrection(api.correction('x')), api.r.reset()])`), [0, Array(5).fill('newer_version')])
     await wipe(one)
   })
 
@@ -559,7 +652,7 @@ try {
       // Saves wait until they are released, and are undone if failing is set.
       await tab(`(() => { const put = IDBObjectStore.prototype.put
         window.held = 0; window.released = false; window.failing = false
-        IDBObjectStore.prototype.put = function (...args) { const request = put.apply(this, args); window.held += 1
+        IDBObjectStore.prototype.put = function (...args) { const request = put.apply(this, args); window.held += 1; window.sent = args[0]
           const spin = () => { if (!window.released) this.get('x').onsuccess = spin; else if (window.failing) this.transaction.abort() }
           spin(); return request }
         window.button = (label, within = document) => [...within.querySelectorAll('button')].find((b) => b.textContent === label)
@@ -681,9 +774,10 @@ try {
     const unfunded = await saved()
     const label = (text) => `[...document.querySelectorAll('main form label')].find((l) => l.textContent.startsWith('${text}')).querySelector('input, select, textarea')`
     const type = async (text, value) => { await tab(`(${label(text)}.focus(), ${label(text)}.select?.(), true)`); await tab.send('Input.insertText', { text: value }) }
-    const chooseDriver = () => tab(`(() => { const select = ${label('Driver')}; Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(select, 'demo-driver-11')
+    const pick = (text, value) => tab(`(() => { const select = ${label(text)}; Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(select, '${value}')
       select.dispatchEvent(new Event('change', { bubbles: true })); return true })()`)
-    const fields = () => tab(`['Driver', 'Amount', 'External', 'Reason'].map((text) => [...document.querySelectorAll('main form label')].find((l) => l.textContent.startsWith(text)).querySelector('input, select, textarea').value)`)
+    const chooseDriver = () => pick('Driver', 'demo-driver-11')
+    const fields = (names = ['Driver', 'Amount', 'External', 'Reason']) => tab(`${JSON.stringify(names)}.map((text) => [...document.querySelectorAll('main form label')].find((l) => l.textContent.startsWith(text)).querySelector('input, select, textarea').value)`)
     await click('Review top-up')
     await until('the field errors', `['Choose a driver.', 'Enter an amount in pesos', 'Enter a reason.'].every((text) => document.querySelector('main form').innerText.includes(text))`)
     assert.equal(await tab(`dialog() === null`), true)
@@ -740,6 +834,75 @@ try {
     await click('Clear form')
     assert.deepEqual([await fields(), (await one(`api.store.read()`)).walletTopUps.length], [['', '', '', ''], 3])
 
+    // A correction of the first of them, typed and clicked in the same way.
+    const own = ['Correction', 'Correction amount', 'Issue', 'Correction reason']
+    const uncorrected = await saved()
+    await tab(`([...document.querySelectorAll('main tbody tr')].find((row) => row.innerText.includes('₱1,234.56')).click(), true)`)
+    await click('Review correction')
+    await until('the field errors', `['Choose whether', 'Enter an amount in pesos above zero', 'Enter a reference', 'Enter a reason.'].every((text) => document.querySelector('main form').innerText.includes(text))`)
+    await pick('Correction', 'debit')
+    await type('Issue', ' case  1 ')
+    await type('Correction reason', 'Typed too much')
+    await type('Correction amount', '1,234.57')
+    await click('Review correction')
+    await until('the limit', `document.querySelector('main form').innerText.includes('At most ₱1,234.56 more can be taken') && dialog() === null`)
+    await type('Correction amount', '34.56')
+    await arm(true)
+    await click('Review correction')
+    await until('the summary', `!!dialog()?.open && ['DEMO-D011', '₱1,234.56', 'None', '−₱34.56', '₱1,200.00', '₱1,269.56', '₱1,235.00', 'case 1', 'Typed too much', 'not sent'].every((text) => dialog().innerText.includes(text))`)
+    await click('Record correction', 'dialog()')
+    await staysOpen('failing correction')
+    await failed('Record correction')
+    const attempt = await tab(`JSON.parse(window.sent).data.walletCorrections[0].request_id`)
+    await click('Cancel', 'dialog()')
+    await until('the dialog to close', `dialog() === null`)
+    assert.deepEqual([await saved(), await fields(own)], [uncorrected, ['debit', '34.56', ' case  1 ', 'Typed too much']])
+    await click('Review correction')
+    await until('the summary', `!!dialog()?.open`)
+    assert.equal(await tab(noError), 0, 'no old error')
+    await click('Cancel', 'dialog()')
+    // Another top-up has its own form, and this one is kept meanwhile.
+    await tab(`([...document.querySelectorAll('main tbody tr')].find((row) => row.innerText.includes('₱25.00')).click(), true)`)
+    await until('the other form', `document.querySelector('main').innerText.includes('up to ₱25.00 can be taken away')`)
+    assert.deepEqual(await fields(own), ['', '', '', ''])
+    await tab(`([...document.querySelectorAll('main tbody tr')].find((row) => row.innerText.includes('₱1,234.56')).click(), true)`)
+    await until('the first form', `document.querySelector('main').innerText.includes('up to ₱1,234.56 can be taken away')`)
+    await arm(false)
+    await click('Review correction')
+    await until('the summary', `!!dialog()?.open`)
+    await tab(`(() => { const b = button('Record correction', dialog()); for (let n = 0; n < 5; n += 1) b.click(); return true })()`)
+    await staysOpen('correction')
+    await tab(`window.released = true`)
+    await until('the correction', `dialog() === null && /The correction of −₱34.56 is recorded/.test(document.body.innerText) && document.querySelectorAll('[aria-label="Recorded corrections"] li').length === 1 && document.querySelector('main tbody').innerText.includes('₱1,200.00')`)
+    const corrected = await one(`api.store.read()`)
+    assert.deepEqual([corrected.walletCorrections.map((c) => [c.direction, c.amount_centavos, c.issue_reference, c.reason]), corrected.driverWallets[10].prepaid_load_centavos, corrected.walletTopUps, await fields(own)],
+      [[['debit', 3_456, 'case 1', 'Typed too much']], 123_500, JSON.parse(uncorrected).data.walletTopUps, ['', '', '', '']])
+    assert.equal(corrected.walletCorrections[0].request_id, attempt, 'a retry is the same request')
+    // Another tab corrects the same top-up meanwhile: this one is stopped once, shows the new state, and can then go on.
+    await pick('Correction', 'credit')
+    await type('Correction amount', '1')
+    await type('Issue', 'Case 2')
+    await type('Correction reason', 'Second')
+    await click('Review correction')
+    await until('the summary', `!!dialog()?.open`)
+    await one(`api.r.wallet.recordCorrection(api.correction(${JSON.stringify(corrected.walletTopUps[0].id)}, { amount_centavos: 2_000, issue_reference: 'Other tab', seen_corrections: 1 }))`)
+    await click('Record correction', 'dialog()')
+    await until('the warning', `/Another correction of this top-up was recorded/.test(dialog()?.querySelector('[role=alert]')?.innerText) && dialog().innerText.includes('2, together −₱54.56') && dialog().innerText.includes('₱1,215.00')`)
+    await click('Record correction', 'dialog()')
+    await until('the second correction', `dialog() === null && /The correction of \\+₱1.00 is recorded/.test(document.body.innerText)`)
+    // An issue that was corrected already is refused in the dialog and marked in the form.
+    await pick('Correction', 'credit')
+    await type('Correction amount', '1')
+    await type('Issue', 'CASE 1')
+    await type('Correction reason', 'Third')
+    await click('Review correction')
+    await click('Record correction', 'dialog()')
+    await until('the refusal', `/already has this issue reference/.test(dialog()?.querySelector('[role=alert]')?.innerText)`)
+    await click('Cancel', 'dialog()')
+    await until('the field error', `dialog() === null && /already has this issue reference/.test(document.querySelector('main form').innerText)`)
+    await click('Clear correction')
+    assert.deepEqual([await fields(own), (await one(`api.store.read()`)).walletCorrections.length], [['', '', '', ''], 3])
+
     // A reset that fails: this dialog stays open with the error, and can then be cancelled.
     await visit('/dispatch')
     const settled = await saved()
@@ -753,7 +916,7 @@ try {
     await escape()
     assert.equal(await tab(`dialog() === null`), true)
     await tab.close()
-    return 'real key presses and clicks, on the settlement monitor, the share rates, the top-ups and the demo data reset'
+    return 'real key presses and clicks, on the settlement monitor, the share rates, the top-ups, the corrections and the demo data reset'
   })
 
   await check('an existing backup cannot be replaced', async () => {

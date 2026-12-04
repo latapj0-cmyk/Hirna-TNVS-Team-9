@@ -20,7 +20,7 @@ export function WalletHeader({ view, title, description }: { view: string; title
       />
       <Tabs label="Wallet views" tabs={VIEWS.map((tab) => ({ ...tab, active: tab.to === view }))} />
       <p className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-        <strong>Simulated settlement and top-ups.</strong> Completed does not mean settled, and a settled trip is settled in this demo only. No payment is received for a top-up. No money moves, and neither Team 5 nor Team 10 is contacted. Opening balances are fictional and are not earnings.
+        <strong>Simulated settlement, top-ups and corrections.</strong> Completed does not mean settled, and a settled trip is settled in this demo only. No payment is received for a top-up. No money moves, and neither Team 5 nor Team 10 is contacted. Opening balances are fictional and are not earnings.
       </p>
     </>
   )

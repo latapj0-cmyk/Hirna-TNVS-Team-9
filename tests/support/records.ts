@@ -5,7 +5,7 @@ import { createRecords } from '../../src/app/backend/mock/repositories.ts'
 import { createRecordsStore, type KeyValueStore } from '../../src/app/backend/mock/storage.ts'
 import type { DriverInput } from '../../src/features/drivers/types.ts'
 import type { VehicleInput } from '../../src/features/fleet/types.ts'
-import type { TopUpRequest } from '../../src/features/wallet/types.ts'
+import type { CorrectionRequest, TopUpRequest } from '../../src/features/wallet/types.ts'
 import { newRequestId, RecordsError } from '../../src/lib/records.ts'
 import type { Team9Role } from '../../src/types/database.ts'
 
@@ -64,6 +64,11 @@ export const driverInput = (change: Partial<DriverInput> = {}): DriverInput => (
 /** A new request each time, for a driver that has no top-up yet. */
 export const topUp = (change: Partial<TopUpRequest> = {}): TopUpRequest => ({
   request_id: newRequestId(), driver_id: 'demo-driver-6', amount_centavos: 50_000, external_reference: null, reason: 'Sample reason', seen_top_ups: 0, ...change,
+})
+
+/** A new request each time, for a top-up that has no correction yet. */
+export const correction = (topUpId: string, change: Partial<CorrectionRequest> = {}): CorrectionRequest => ({
+  request_id: newRequestId(), top_up_id: topUpId, direction: 'debit', amount_centavos: 30_000, issue_reference: 'A-1', reason: 'Sample mistake', seen_corrections: 0, ...change,
 })
 
 export const vehicleInput = (change: Partial<VehicleInput> = {}): VehicleInput => ({

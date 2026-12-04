@@ -42,6 +42,7 @@ Never send driver documents or wallet account numbers.
 | Direction | Event | Data | State today |
 |---|---|---|---|
 | Out | `trip.settlement.posted` | Trip and booking references, gross fare, driver share, platform fee, method, wallet ledger reference, settlement time | **Queued** by settlement; no worker. The current live function's message lacks the ledger reference and time; 000008 includes them. Also queued by the mock, marked `simulated` |
+| Out | `wallet.adjustment.posted` | In the demo: correction, original top-up and its amount, direction, amount, net and effective amount, driver and wallet ledger reference | **Provisional, not in the contract.** Mock mode only, queued and never sent; awaiting Team 5 contract approval |
 | Out | `driver.payout.requested` | Driver reference, amount, currency, payout token (never raw credentials), idempotency key | **Not built** |
 | In | Acknowledgement | Our reference, their reference, status | **Not built** |
 
@@ -62,9 +63,12 @@ The demo app creates these messages in the browser, keeps them in its local demo
 not an integration, and no partner has approved its details:
 
 - It has `payment.confirmed` and the provisional `payment.cash_collected` as received messages, and
-  `trip.settlement.posted` as a queued one with 0 delivery attempts.
+  `trip.settlement.posted` and the provisional `wallet.adjustment.posted` as queued ones with 0 delivery attempts.
 - A top-up creates no message. Team 5 is not told of it.
-- Every message carries `simulated: true`. The cash event is also marked `provisional: true`.
+- A correction of a top-up creates one `wallet.adjustment.posted`. Because Team 5 does not know the top-up, the message
+  describes it and has `original_notified_to_team5: false`. It leaves out the typed reason and issue reference. Whether
+  Team 5 wants this message, or top-ups as well, is still to be agreed.
+- Every message carries `simulated: true`. The cash and adjustment events are also marked `provisional: true`.
 - Booking and payment references are made up (`DEMO-T10-…`, `DEMO-PAY-…`, `DEMO-CASH-…`).
 - Amounts are whole centavos. The unit for real messages is still to be agreed.
 
