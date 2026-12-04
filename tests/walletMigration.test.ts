@@ -1,11 +1,12 @@
-// Upgrading demo records: versions 1 and 2 from localStorage, and versions 3 to 5 in the document database, to version 6.
+// Upgrading demo records: versions 1 and 2 from localStorage, and versions 3 to 6 in the document database, to version 7.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { MOCK_CONFIRMED_BOOKING_ID, seedOperations, seedRecords, type DemoRecords, type Operations } from '../src/app/backend/mock/seed.ts'
 import { createRecordsStore, isDemoRecords, LEGACY_RECORDS_KEY, RECORDS_KEY, SCHEMA_VERSION } from '../src/app/backend/mock/storage.ts'
 import { driverEligibility } from '../src/features/drivers/rules.ts'
 import { addDays } from '../src/utils/datetime.ts'
-import { correction, driverInput, memory, NOW, refuses, setup, TODAY, topUp, vehicleInput } from './support/records.ts'
+import { openingsComeFirst } from '../src/features/wallet/rules.ts'
+import { at, correction, driverInput, memory, moveEntry, NOW, refuses, reversal, setup, TODAY, topUp, vehicleInput } from './support/records.ts'
 
 const later = (days: number) => new Date(NOW.getTime() + days * 86_400_000)
 const stored = (saved: Map<string, string>) => JSON.parse(saved.get(RECORDS_KEY)!) as { schemaVersion: number; data: DemoRecords }
@@ -35,8 +36,8 @@ function legacy(data: unknown, version = 2, now = NOW) {
 }
 /** Version 3 as B1a saved it: wallets and ledger, but no settlement or event list. */
 function versionThree(change: (data: DemoRecords) => unknown = () => {}) {
-  const { tripSettlements, integrationEvents, walletTopUps, walletCorrections, ...data } = seedRecords(NOW)
-  assert.deepEqual([tripSettlements, integrationEvents, walletTopUps, walletCorrections], [[], [], [], []])
+  const { tripSettlements, integrationEvents, walletTopUps, walletCorrections, settlementReversals, ...data } = seedRecords(NOW)
+  assert.deepEqual([tripSettlements, integrationEvents, walletTopUps, walletCorrections, settlementReversals], [[], [], [], [], []])
   return inDatabase(data as DemoRecords, 3, change)
 }
 /** Version 4 as B1b saved it, with one digital and one cash trip settled and a third that only has its payment event. */
@@ -53,8 +54,8 @@ async function versionFour(change: (data: DemoRecords) => unknown = () => {}) {
     assert.equal((await app.wallet.settle(id)).posted, true)
   }
   const waiting = await ride('demo-booking-4', 'demo-driver-6', 'demo-vehicle-1')
-  const { walletTopUps, walletCorrections, ...data } = stored(app.saved).data
-  assert.deepEqual([walletTopUps, walletCorrections, data.tripSettlements.length, data.integrationEvents.length], [[], [], 2, 5])
+  const { walletTopUps, walletCorrections, settlementReversals, ...data } = stored(app.saved).data
+  assert.deepEqual([walletTopUps, walletCorrections, settlementReversals, data.tripSettlements.length, data.integrationEvents.length], [[], [], [], 2, 5])
   return { ...inDatabase(data as DemoRecords, 4, change), waiting }
 }
 /** Version 5 as B2-A saved it, with two top-ups beside a settled trip. */
@@ -63,9 +64,20 @@ async function versionFive(change: (data: DemoRecords) => unknown = () => {}) {
   const app = setup('administrator', before)
   const { top_up_id } = await app.wallet.recordTopUp(topUp({ external_reference: 'OR 1' }))
   await app.wallet.recordTopUp(topUp({ driver_id: 'demo-driver-11' }))
-  const { walletCorrections, ...data } = stored(app.saved).data
-  assert.deepEqual([walletCorrections, data.walletTopUps.length, data.tripSettlements.length], [[], 2, 2])
+  const { walletCorrections, settlementReversals, ...data } = stored(app.saved).data
+  assert.deepEqual([walletCorrections, settlementReversals, data.walletTopUps.length, data.tripSettlements.length], [[], [], 2, 2])
   return { ...inDatabase(data as DemoRecords, 5, change), top_up_id }
+}
+/** Version 6 as B2-B saved it, with two corrections beside the top-ups and settlements. */
+async function versionSix(change: (data: DemoRecords) => unknown = () => {}) {
+  const before = await versionFive()
+  const app = setup('administrator', before)
+  await app.wallet.recordCorrection(correction(before.top_up_id))
+  await app.wallet.recordCorrection(correction(before.top_up_id, { direction: 'credit', issue_reference: 'A-2', seen_corrections: 1 }))
+  const { settlementReversals, ...data } = stored(app.saved).data
+  assert.deepEqual([settlementReversals, data.walletCorrections.length, data.walletTopUps.length, data.tripSettlements.length], [[], 2, 2, 2])
+  const [digital, cash] = data.tripSettlements.map((settlement) => settlement.trip_id)
+  return { ...inDatabase(data as DemoRecords, 6, change), digital, cash }
 }
 function inDatabase(data: DemoRecords, version: number, change: (data: DemoRecords) => unknown) {
   change(data)
@@ -82,13 +94,13 @@ test('version 2 is upgraded once: every record is kept, and the original text is
   const t = legacy(old)
   const records = await t.open().read()
 
-  const { walletSetup, fareSplitRules, driverWallets, walletTransactions, tripSettlements, integrationEvents, walletTopUps, walletCorrections, ...operations } = records
-  assert.deepEqual([tripSettlements, integrationEvents, walletTopUps, walletCorrections], [[], [], [], []])
+  const { walletSetup, fareSplitRules, driverWallets, walletTransactions, tripSettlements, integrationEvents, walletTopUps, walletCorrections, settlementReversals, ...operations } = records
+  assert.deepEqual([tripSettlements, integrationEvents, walletTopUps, walletCorrections, settlementReversals], [[], [], [], [], []])
   assert.deepEqual(operations, { ...old, trips: old.trips.map((trip) => ({ ...trip, driver_share_bps: null })) })
   assert.equal(t.values.get(LEGACY_RECORDS_KEY), t.raw)
   assert.deepEqual([...t.saved.keys()].sort(), [RECORDS_KEY, 'records.v2-1'])
   assert.equal(t.saved.get('records.v2-1'), t.raw)
-  assert.equal(stored(t.saved).schemaVersion, 6)
+  assert.equal(stored(t.saved).schemaVersion, 7)
   assert.deepEqual(walletSetup, {
     source: 'upgrade', from_version: 2, backup_key: 'records.v2-1', created_at: NOW.toISOString(),
     eligibility_reference_date: TODAY, opening_balance_driver_ids: walletSetup.opening_balance_driver_ids,
@@ -163,7 +175,7 @@ test('no booking link, rate, settlement or earning is made up for an existing tr
   const records = await t.open().read()
   assert.ok(records.trips.every((trip) => trip.driver_share_bps === null))
   assert.deepEqual(records.trips.map((trip) => trip.booking_id), old.trips.map((trip) => trip.booking_id))
-  assert.deepEqual(Object.keys(records).sort(), ['bookings', 'driverWallets', 'drivers', 'fareSplitRules', 'integrationEvents', 'tripEvents', 'tripSettlements', 'trips', 'vehicles', 'walletCorrections', 'walletSetup', 'walletTopUps', 'walletTransactions'])
+  assert.deepEqual(Object.keys(records).sort(), ['bookings', 'driverWallets', 'drivers', 'fareSplitRules', 'integrationEvents', 'settlementReversals', 'tripEvents', 'tripSettlements', 'trips', 'vehicles', 'walletCorrections', 'walletSetup', 'walletTopUps', 'walletTransactions'])
   assert.deepEqual([records.tripSettlements, records.integrationEvents], [[], []])
   // Finishing such a trip later does not give it a rate either.
   const app = setup('administrator', t)
@@ -222,7 +234,7 @@ test('damaged, newer or unreadable older data is not upgraded, replaced or seede
   broken.trips[0].driver_id = 'nobody'
   const cases: [unknown, number, 'corrupt' | 'newer_version'][] = [
     [broken, 2, 'corrupt'], [{}, 2, 'corrupt'], [null, 1, 'corrupt'], [{ drivers: [], vehicles: [], trips: 'x' }, 1, 'corrupt'],
-    [{ drivers: [], vehicles: [], trips: [null] }, 1, 'corrupt'], [versionTwo(), 0, 'corrupt'], [versionTwo(), 3, 'corrupt'], [versionTwo(), 4, 'corrupt'], [versionTwo(), 5, 'corrupt'], [versionTwo(), 6, 'corrupt'], [{}, 7, 'newer_version'],
+    [{ drivers: [], vehicles: [], trips: [null] }, 1, 'corrupt'], [versionTwo(), 0, 'corrupt'], [versionTwo(), 3, 'corrupt'], [versionTwo(), 4, 'corrupt'], [versionTwo(), 5, 'corrupt'], [versionTwo(), 6, 'corrupt'], [versionTwo(), 7, 'corrupt'], [{}, 8, 'newer_version'],
   ]
   for (const [data, version, code] of cases) {
     const t = legacy(data, version)
@@ -287,7 +299,7 @@ test('reset starts again from new demo data, not from the old text', async () =>
 
 // ---- Version 3, saved by B1a in the document database ----
 
-test('version 3 is upgraded once: four empty lists are added, nothing else changes, and the original text is backed up', async () => {
+test('version 3 is upgraded once: five empty lists are added, nothing else changes, and the original text is backed up', async () => {
   const t = versionThree((data) => {
     data.drivers[0].notes = 'edited by the user ₱'
     data.trips[0].status = 'cancelled' // any state a user could have left
@@ -295,7 +307,7 @@ test('version 3 is upgraded once: four empty lists are added, nothing else chang
   t.values.set(LEGACY_RECORDS_KEY, '{older text that is no longer read}')
   t.fail.legacy = true
   const records = await t.open().read()
-  assert.deepEqual(records, { ...t.data, tripSettlements: [], integrationEvents: [], walletTopUps: [], walletCorrections: [] })
+  assert.deepEqual(records, { ...t.data, tripSettlements: [], integrationEvents: [], walletTopUps: [], walletCorrections: [], settlementReversals: [] })
   assert.ok(isDemoRecords(records))
   assert.deepEqual([...t.saved.keys()].sort(), [RECORDS_KEY, 'records.v3-1'])
   assert.deepEqual([t.saved.get('records.v3-1'), stored(t.saved).schemaVersion], [t.raw, SCHEMA_VERSION])
@@ -308,7 +320,7 @@ test('trips completed before the upgrade are not settled by it, and can be settl
   const before = setup()
   await before.dispatch.complete('demo-trip-3', 99_999)
   await before.wallet.setRate('city_ride', 5000)
-  const { tripSettlements: _, integrationEvents: __, walletTopUps: ___, walletCorrections: ____, ...data } = stored(before.saved).data
+  const { tripSettlements: _, integrationEvents: __, walletTopUps: ___, walletCorrections: ____, settlementReversals: _____, ...data } = stored(before.saved).data
   const backing = memory()
   backing.saved.set(RECORDS_KEY, JSON.stringify({ schemaVersion: 3, data }))
   const app = setup('administrator', backing)
@@ -336,13 +348,13 @@ test('a version 3 upgrade that cannot be saved changes nothing and works when tr
   assert.deepEqual([...t.saved], [[RECORDS_KEY, t.raw]])
   t.fail.write = false
   await t.open().read()
-  assert.deepEqual([t.saved.get('records.v3-1'), stored(t.saved).schemaVersion], [t.raw, 6])
+  assert.deepEqual([t.saved.get('records.v3-1'), stored(t.saved).schemaVersion], [t.raw, 7])
 })
 
 test('a first action on version 3 data upgrades it and saves the change together, and a refused one saves nothing', async () => {
   const t = versionThree()
   await setup('administrator', t).vehicles.create(vehicleInput())
-  assert.deepEqual([stored(t.saved).schemaVersion, stored(t.saved).data.vehicles.length, t.saved.get('records.v3-1')], [6, 10, t.raw])
+  assert.deepEqual([stored(t.saved).schemaVersion, stored(t.saved).data.vehicles.length, t.saved.get('records.v3-1')], [7, 10, t.raw])
   const refused = versionThree()
   await assert.rejects(setup('administrator', refused).drivers.remove('demo-driver-3'), refuses('blocked'))
   assert.deepEqual([...refused.saved], [[RECORDS_KEY, refused.raw]])
@@ -355,17 +367,17 @@ test('damaged version 3 data is not upgraded, and a reset keeps a copy of it', a
     await assert.rejects(t.open().update(() => {}), refuses('corrupt'))
     assert.deepEqual([...t.saved], [[RECORDS_KEY, t.raw]])
     await setup('administrator', t).reset()
-    assert.deepEqual([t.saved.get('records.reset-1'), stored(t.saved).schemaVersion], [t.raw, 6])
+    assert.deepEqual([t.saved.get('records.reset-1'), stored(t.saved).schemaVersion], [t.raw, 7])
   }
 })
 
 // ---- Version 4, saved by B1b ----
 
-test('version 4 is upgraded once: two empty lists are added, every settlement, event, entry and balance stays, and the original text is backed up', async () => {
+test('version 4 is upgraded once: three empty lists are added, every settlement, event, entry and balance stays, and the original text is backed up', async () => {
   const t = await versionFour((data) => { data.drivers[0].notes = 'edited by the user ₱' })
   t.saved.set('records.v4-1', 'an earlier backup')
   const results = await Promise.all(Array.from({ length: 5 }, () => t.open().read()))
-  for (const records of results) assert.deepEqual(records, { ...t.data, walletTopUps: [], walletCorrections: [] })
+  for (const records of results) assert.deepEqual(records, { ...t.data, walletTopUps: [], walletCorrections: [], settlementReversals: [] })
   assert.deepEqual([...t.saved.keys()].sort(), [RECORDS_KEY, 'records.v4-1', 'records.v4-2'])
   assert.deepEqual([t.saved.get('records.v4-1'), t.saved.get('records.v4-2'), stored(t.saved).schemaVersion], ['an earlier backup', t.raw, SCHEMA_VERSION])
   const after = [...t.saved]
@@ -381,7 +393,7 @@ test('a version 4 upgrade that cannot be saved changes nothing and works when tr
   assert.deepEqual([...t.saved], [[RECORDS_KEY, t.raw]])
   t.fail.write = false
   await t.open().read()
-  assert.deepEqual([t.saved.get('records.v4-1'), stored(t.saved).schemaVersion], [t.raw, 6])
+  assert.deepEqual([t.saved.get('records.v4-1'), stored(t.saved).schemaVersion], [t.raw, 7])
 })
 
 test('a top-up can be the first action on version 4 data, and then pays for the trip that was waiting', async () => {
@@ -412,17 +424,17 @@ test('damaged version 4 data is not upgraded, a top-up entry in it included, and
     await assert.rejects(t.open().read(), refuses('corrupt'))
     assert.deepEqual([...t.saved], [[RECORDS_KEY, t.raw]])
     await setup('administrator', t).reset()
-    assert.deepEqual([t.saved.get('records.reset-1'), stored(t.saved).schemaVersion], [t.raw, 6])
+    assert.deepEqual([t.saved.get('records.reset-1'), stored(t.saved).schemaVersion], [t.raw, 7])
   }
 })
 
 // ---- Version 5, saved by B2-A ----
 
-test('version 5 is upgraded once: one empty list is added, every top-up, entry, event and balance stays, and the original text is backed up', async () => {
+test('version 5 is upgraded once: two empty lists are added, every top-up, entry, event and balance stays, and the original text is backed up', async () => {
   const t = await versionFive((data) => { data.drivers[0].notes = 'edited by the user ₱' })
   t.saved.set('records.v5-1', 'an earlier backup')
   const results = await Promise.all(Array.from({ length: 5 }, () => t.open().read()))
-  for (const records of results) assert.deepEqual(records, { ...t.data, walletCorrections: [] })
+  for (const records of results) assert.deepEqual(records, { ...t.data, walletCorrections: [], settlementReversals: [] })
   assert.deepEqual([...t.saved.keys()].sort(), [RECORDS_KEY, 'records.v5-1', 'records.v5-2'])
   assert.deepEqual([t.saved.get('records.v5-1'), t.saved.get('records.v5-2'), stored(t.saved).schemaVersion], ['an earlier backup', t.raw, SCHEMA_VERSION])
   const after = [...t.saved]
@@ -441,7 +453,7 @@ test('a version 5 upgrade that cannot be saved changes nothing, and a correction
   await assert.rejects(wallet.recordCorrection(correction('nothing')), refuses('not_found'))
   assert.deepEqual([...t.saved], [[RECORDS_KEY, t.raw]])
   assert.equal((await wallet.recordCorrection(request)).posted, true)
-  assert.deepEqual([t.saved.get('records.v5-1'), stored(t.saved).schemaVersion, stored(t.saved).data.walletCorrections.length], [t.raw, 6, 1])
+  assert.deepEqual([t.saved.get('records.v5-1'), stored(t.saved).schemaVersion, stored(t.saved).data.walletCorrections.length], [t.raw, 7, 1])
   assert.deepEqual(stored(t.saved).data.walletTopUps, t.data.walletTopUps)
 })
 
@@ -463,6 +475,120 @@ test('damaged version 5 data is not upgraded, a correction entry or event in it 
     await assert.rejects(t.open().read(), refuses('corrupt'))
     assert.deepEqual([...t.saved], [[RECORDS_KEY, t.raw]])
     await setup('administrator', t).reset()
-    assert.deepEqual([t.saved.get('records.reset-1'), stored(t.saved).schemaVersion], [t.raw, 6])
+    assert.deepEqual([t.saved.get('records.reset-1'), stored(t.saved).schemaVersion], [t.raw, 7])
+  }
+})
+
+// ---- Version 6, saved by B2-B ----
+
+test('version 6 is upgraded once: one empty list is added, every earlier record stays, and the original text is backed up', async () => {
+  const t = await versionSix((data) => { data.drivers[0].notes = 'edited by the user ₱' })
+  t.saved.set('records.v6-1', 'an earlier backup')
+  const results = await Promise.all(Array.from({ length: 5 }, () => t.open().read()))
+  // No reversal, entry or event is made up for the settlements that are there.
+  for (const records of results) assert.deepEqual(records, { ...t.data, settlementReversals: [] })
+  assert.deepEqual([...t.saved.keys()].sort(), [RECORDS_KEY, 'records.v6-1', 'records.v6-2'])
+  assert.deepEqual([t.saved.get('records.v6-1'), t.saved.get('records.v6-2'), stored(t.saved).schemaVersion], ['an earlier backup', t.raw, 7])
+  const after = [...t.saved]
+  await t.open().read()
+  assert.deepEqual([...t.saved], after)
+})
+
+test('a version 6 upgrade that cannot be saved changes nothing, and a reversal of an old settlement can then be the first action', async () => {
+  const t = await versionSix()
+  const { wallet } = setup('administrator', t)
+  const request = reversal(t.digital)
+  t.fail.write = true
+  await assert.rejects(t.open().read(), refuses('storage'))
+  await assert.rejects(wallet.reverseSettlement(request), refuses('storage'))
+  t.fail.write = false
+  await assert.rejects(wallet.reverseSettlement(reversal('nothing')), refuses('not_found'))
+  assert.deepEqual([...t.saved], [[RECORDS_KEY, t.raw]])
+  assert.equal((await wallet.reverseSettlement(request)).posted, true)
+  assert.equal((await wallet.reverseSettlement(reversal(t.cash))).posted, true)
+  const { schemaVersion, data } = stored(t.saved)
+  assert.deepEqual([t.saved.get('records.v6-1'), schemaVersion, data.settlementReversals.length], [t.raw, 7, 2])
+  assert.deepEqual([data.tripSettlements, data.walletTopUps, data.walletCorrections, data.walletTransactions.slice(0, -2), data.integrationEvents.slice(0, -2)],
+    [t.data.tripSettlements, t.data.walletTopUps, t.data.walletCorrections, t.data.walletTransactions, t.data.integrationEvents])
+})
+
+test('damaged version 6 data is not upgraded, a balance below zero or a reversal entry or event in it included, and a reset keeps a copy of it', async () => {
+  const wallet = (data: DemoRecords) => data.driverWallets.find((row) => row.driver_id === data.tripSettlements[0].driver_id)!
+  // Version 6 had no reversals, so nothing in it can have led to these.
+  const entry = (amount: number) => (data: DemoRecords) => {
+    const { trip_id, driver_id } = data.tripSettlements[0]
+    const balance = wallet(data).earned_payout_centavos -= amount
+    data.walletTransactions.push({
+      id: `ledger-settlement-reversal-${trip_id}-1`, driver_id, wallet_kind: 'earned_payout', transaction_type: 'settlement_reversal_debit', direction: 'debit',
+      amount_centavos: amount, trip_id, description: 'x', created_at: NOW.toISOString(), balance_after_centavos: balance,
+    })
+  }
+  const damages: Record<string, (data: DemoRecords) => unknown> = {
+    'correction missing': (data) => { data.walletCorrections.pop() },
+    'balance below zero': (data) => { wallet(data).earned_payout_centavos = -1 },
+    'load below zero': (data) => { wallet(data).prepaid_load_centavos = -1 },
+    'reversal entry': entry(8_500),
+    'reversal entry that ends below zero': entry(1_000_000),
+    'reversal event': (data) => {
+      const queued = data.integrationEvents.find((candidate) => candidate.event_type === 'trip.settlement.posted')!
+      data.integrationEvents.push({ ...queued, id: 'event-x', idempotency_key: 'x', event_type: 'trip.settlement.reversed' } as never)
+    },
+  }
+  for (const [name, damage] of Object.entries(damages)) {
+    const t = await versionSix(damage)
+    await assert.rejects(t.open().read(), refuses('corrupt'), name)
+    await assert.rejects(t.open().update(() => {}), refuses('corrupt'), name)
+    assert.deepEqual([...t.saved], [[RECORDS_KEY, t.raw]], name)
+    await setup('administrator', t).reset()
+    assert.deepEqual([t.saved.get('records.reset-1'), stored(t.saved).schemaVersion], [t.raw, 7])
+  }
+})
+
+test('versions 1 to 6 have or get their opening balances before any other entry, keep them there, and take new entries after them', async () => {
+  const versions = {
+    1: async () => legacy(versionOne(), 1), 2: async () => legacy(versionTwo()), 3: async () => versionThree(), 4: () => versionFour(), 5: () => versionFive(), 6: () => versionSix(),
+  }
+  for (const [version, make] of Object.entries(versions)) {
+    const t = await make()
+    const old = Number(version) > 2 ? (JSON.parse(t.raw) as { data: DemoRecords }).data.walletTransactions : null
+    const records = await t.open().read()
+    assert.ok(isDemoRecords(records), version)
+    if (old) assert.deepEqual(records.walletTransactions, old, version) // neither sorted nor added to
+    const opening = records.walletTransactions.slice(0, 46)
+    assert.deepEqual([opening.every((entry) => entry.transaction_type === 'opening_balance' && entry.amount_centavos > 0), records.walletTransactions.slice(46).some((entry) => entry.transaction_type === 'opening_balance')], [true, false], version)
+    await setup('administrator', t).wallet.recordTopUp(topUp({ driver_id: 'demo-driver-3' }))
+    const { data } = stored(t.saved)
+    assert.deepEqual([data.walletTransactions.slice(0, -1), openingsComeFirst(data.walletTransactions), isDemoRecords(data)], [records.walletTransactions, true, true], version)
+  }
+})
+
+test('data of versions 4 to 6 with an opening balance after another entry of its balance is refused, not upgraded or sorted', async () => {
+  for (const make of [versionFour, versionFive, versionSix]) {
+    const t = await make((data) => {
+      const credit = data.walletTransactions.find((entry) => entry.transaction_type === 'trip_credit')!
+      moveEntry(data, `opening-${credit.driver_id}-earned_payout`, (rest) => at(rest, credit.id) + 1)
+    })
+    await assert.rejects(t.open().read(), refuses('corrupt'))
+    await assert.rejects(t.open().update(() => {}), refuses('corrupt'))
+    assert.deepEqual([...t.saved], [[RECORDS_KEY, t.raw]])
+    await setup('administrator', t).reset()
+    assert.deepEqual([t.saved.get('records.reset-1'), stored(t.saved).schemaVersion], [t.raw, 7])
+  }
+})
+
+test('data with a list that its version did not have yet is refused, not emptied', async () => {
+  const lists: Record<number, (keyof DemoRecords)[]> = {
+    3: ['tripSettlements', 'integrationEvents', 'walletTopUps', 'walletCorrections', 'settlementReversals'],
+    4: ['walletTopUps', 'walletCorrections', 'settlementReversals'], 5: ['walletCorrections', 'settlementReversals'], 6: ['settlementReversals'],
+  }
+  const versions = { 3: versionThree, 4: versionFour, 5: versionFive, 6: versionSix }
+  for (const version of [3, 4, 5, 6] as const) {
+    for (const list of lists[version]) {
+      for (const value of [[], [{ id: 'settlement-reversal-x' }]]) {
+        const t = await versions[version]((data) => { Object.assign(data, { [list]: value }) })
+        await assert.rejects(t.open().read(), refuses('corrupt'), `${version} ${list}`)
+        assert.deepEqual([...t.saved], [[RECORDS_KEY, t.raw]])
+      }
+    }
   }
 })

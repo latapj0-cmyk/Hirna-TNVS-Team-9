@@ -8,21 +8,29 @@ import { newRequestId, RecordsError } from '../../lib/records.ts'
 import { formatDateTime } from '../../utils/datetime.ts'
 import { humanize } from '../../utils/format.ts'
 import { Details, FormError } from '../records/shared.tsx'
-import { cleanReference, correctionLimits, correctionProblems, correctionRefusal, formatCentavos, formatEntry, formatNet, netCorrection, parsePesos } from './rules.ts'
-import type { CorrectionRequest, TopUpView } from './types.ts'
+import { CompensationHistory } from './parts.tsx'
+import {
+  cleanReference, correctionLimits, correctionProblems, correctionRefusal, formatCentavos, formatEntry, formatNet, isIssueUsed, ISSUE_USED, netCorrection, parsePesos,
+} from './rules.ts'
+import type { CompensationView, CorrectionRequest, TopUpView } from './types.ts'
 
 export type CorrectionDraft = { request_id: string; direction: '' | 'credit' | 'debit'; amount: string; issue_reference: string; reason: string }
 const EMPTY: CorrectionDraft = { request_id: '', direction: '', amount: '', issue_reference: '', reason: '' }
 
-type Props = { topUp: TopUpView; loadCentavos: number; typed: CorrectionDraft | undefined; onDraft: (draft: CorrectionDraft | undefined) => void; onChanged: () => void }
+type Props = {
+  topUp: TopUpView; loadCentavos: number
+  /** Every correction and reversal of the driver. */
+  history: readonly CompensationView[]
+  typed: CorrectionDraft | undefined; onDraft: (draft: CorrectionDraft | undefined) => void; onChanged: () => void
+}
 
 /** The corrections of one top-up, and the form for another one. */
-export function CorrectionCard({ topUp, loadCentavos, typed, onDraft, onChanged }: Props) {
+export function CorrectionCard({ topUp, loadCentavos, history, typed, onDraft, onChanged }: Props) {
   const draft = typed ?? EMPTY
   const repository = useBackend().records?.wallet
   const [errors, setErrors] = useState<Record<string, string>>({})
   /** The correction to confirm. */
-  const [asking, setAsking] = useState<CorrectionRequest | null>(null)
+  const [asking, setAsking] = useState<Omit<CorrectionRequest, 'seen_corrections' | 'seen_reversals'> | null>(null)
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -44,21 +52,23 @@ export function CorrectionCard({ topUp, loadCentavos, typed, onDraft, onChanged 
     const terms = direction && amount ? { direction, amount_centavos: amount } : null
     const refusal = terms && correctionRefusal(original, net, loadCentavos, terms)
     if (refusal) problems.amount = refusal
+    if (isIssueUsed(draft.issue_reference, history)) problems.issue_reference = ISSUE_USED
     setErrors(problems)
     setNotice(null)
     setFailure(null)
     setAsking(terms && Object.keys(problems).length === 0
-      ? { request_id: draft.request_id, top_up_id: topUp.id, ...terms, issue_reference: draft.issue_reference, reason: draft.reason, seen_corrections: corrections.length } : null)
+      ? { request_id: draft.request_id, top_up_id: topUp.id, ...terms, issue_reference: draft.issue_reference, reason: draft.reason } : null)
   }
 
   /** One attempt per confirmation. The dialog closes on success; on failure it stays with the reason, and the same request can be tried again. */
-  function save(request: CorrectionRequest) {
+  function save(request: NonNullable<typeof asking>) {
     if (sending.current || !repository) return
     sending.current = true
     setBusy(true)
     setFailure(null)
     // What the dialog shows now, which after a failure is newer than when it was opened.
-    void repository.recordCorrection({ ...request, seen_corrections: corrections.length }).then(
+    const seen_reversals = history.filter((item) => item.kind === 'reversal').length
+    void repository.recordCorrection({ ...request, seen_corrections: corrections.length, seen_reversals }).then(
       ({ posted }) => {
         setNotice(posted ? `The correction of ${formatEntry(request)} is recorded. Its Team 5 event is queued in this demo only.` : 'This correction was already recorded. Nothing was added again.')
         setAsking(null)
@@ -100,6 +110,11 @@ export function CorrectionCard({ topUp, loadCentavos, typed, onDraft, onChanged 
         </ol>
       )}
 
+      <CompensationHistory
+        title="Other corrections and reversals of this driver" items={history.filter((item) => item.original_id !== topUp.id)}
+        note="Check that none of them already put the same mistake right."
+      />
+
       <form onSubmit={ask} noValidate aria-label="Record a correction" className="mt-4 space-y-3 border-t border-slate-200 pt-3">
         <SelectField
           label="Correction" value={draft.direction} error={errors.direction} onChange={(event) => change({ direction: event.target.value as CorrectionDraft['direction'] })}
@@ -111,7 +126,7 @@ export function CorrectionCard({ topUp, loadCentavos, typed, onDraft, onChanged 
         />
         <TextField
           label="Issue reference" autoComplete="off" value={draft.issue_reference} error={errors.issue_reference} onChange={(event) => change({ issue_reference: event.target.value })}
-          hint="Names the mistake. Can be used once per driver. Spacing and letter case make no difference."
+          hint="Names the mistake. Can be used once per driver, in corrections and reversals together. Spacing and letter case make no difference."
         />
         <TextAreaField
           label="Correction reason" value={draft.reason} error={errors.reason} onChange={(event) => change({ reason: event.target.value })}

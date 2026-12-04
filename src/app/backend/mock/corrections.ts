@@ -2,12 +2,12 @@
 // own entry beside them and queues a provisional Team 5 event that nothing sends. Only a top-up can be corrected. Like
 // topUps.ts, everything works on records inside one store transaction: a refusal throws and saves nothing.
 import {
-  cleanReference, CORRECTION_ENTRY, correctionLimits, correctionProblems, correctionRefusal, LEDGER_TYPES, netCorrection, referenceKey,
+  cleanReference, CORRECTION_ENTRY, correctionLimits, correctionProblems, correctionRefusal, isIssueUsed, ISSUE_USED, LEDGER_TYPES, netCorrection, referenceKey,
 } from '../../../features/wallet/rules.ts'
 import type { AdjustmentEvent, CorrectionRequest, WalletCorrection, WalletTopUp, WalletTransaction } from '../../../features/wallet/types.ts'
 import { isRequestId, RecordsError } from '../../../lib/records.ts'
 import type { DemoRecords } from './seed.ts'
-import { isAdjustmentEvent, isTime, same } from './settlement.ts'
+import { follows, isAdjustmentEvent, isTime, same } from './settlement.ts'
 import { find } from './shared.ts'
 
 const blocked = (message: string) => new RecordsError('blocked', message)
@@ -75,14 +75,19 @@ export function postCorrection(records: DemoRecords, request: CorrectionRequest,
   const topUp = find(records.walletTopUps, request.top_up_id, 'top-up')
   const wallet = records.driverWallets.find((candidate) => candidate.driver_id === topUp.driver_id)
   if (!wallet) throw blocked('This driver has no wallet. Nothing was recorded.')
-  if (records.walletCorrections.some((other) => other.driver_id === topUp.driver_id && referenceKey(other.issue_reference) === referenceKey(terms.issue_reference))) {
-    const message = 'A correction of this driver already has this issue reference. One issue is corrected once. Nothing was recorded.'
+  const reversals = records.settlementReversals.filter((reversal) => reversal.driver_id === topUp.driver_id)
+  if (isIssueUsed(terms.issue_reference, [...records.walletCorrections.filter((other) => other.driver_id === topUp.driver_id), ...reversals])) {
+    const message = `${ISSUE_USED} Nothing was recorded.`
     throw new RecordsError('invalid', message, { issue_reference: message })
   }
   const earlier = records.walletCorrections.filter((correction) => correction.top_up_id === topUp.id)
   // Two people or tabs that correct the same mistake have different request IDs, so the second one has to look again.
   if (earlier.length !== request.seen_corrections) {
     throw blocked('Another correction of this top-up was recorded since this screen was loaded. Nothing was added now. Check it, then confirm again if this one is still needed.')
+  }
+  // The same for a reversal, which may have put the same mistake right under another reference.
+  if (reversals.length !== request.seen_reversals) {
+    throw blocked('A settlement reversal of this driver was recorded since this screen was loaded. Nothing was added now. Check it, then confirm again if this correction is still needed.')
   }
   const refusal = correctionRefusal(topUp.amount_centavos, netCorrection(earlier), wallet.prepaid_load_centavos, terms)
   if (refusal) throw new RecordsError('blocked', `${refusal} Nothing was recorded.`, { amount: refusal })
@@ -104,8 +109,9 @@ const unique = (values: readonly unknown[]) => new Set(values).size === values.l
 
 /**
  * Every saved correction belongs to a saved top-up, kept the limits at its turn, and has exactly its own ledger entry and
- * event, in the same order, with none left over. Expects top-ups that `topUpsAgree` accepts. That no correction took more
- * than the load is checked by `ledgerAgrees`.
+ * event, in the same order, with none left over. The entry stands after the one of the top-up in the stored ledger. Expects
+ * top-ups that `topUpsAgree` accepts. That no correction took more than the load is checked by `ledgerAgrees`, and what
+ * corrections share with reversals by `reversalsAgree`.
  */
 export function correctionsAgree(
   { walletTopUps, walletCorrections: corrections, walletTransactions, integrationEvents }: Pick<DemoRecords, 'walletTopUps' | 'walletCorrections' | 'walletTransactions' | 'integrationEvents'>,
@@ -127,6 +133,7 @@ export function correctionsAgree(
       const expected = correctionRecords(correction.request_id, topUp, earlier, correction, correction.created_at)
       const { balance_after_centavos: _balance, ...entry } = entries[index]
       return same(correction, expected.correction) && same(entry, expected.entry) && same(events[index], expected.event)
+        && follows(walletTransactions, entries[index], correction.original_wallet_transaction_id)
     })
     && unique([...walletTopUps, ...corrections].map((record) => record.request_id))
     && unique(corrections.map((correction) => JSON.stringify([correction.driver_id, referenceKey(correction.issue_reference)])))

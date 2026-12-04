@@ -1,6 +1,6 @@
 // Wallet access, and the list of completed trips. Balances, rates and driver records are in walletFoundation.test.ts,
 // payment events and settlement in walletSettlement.test.ts, top-ups in walletTopUps.test.ts, corrections in
-// walletCorrections.test.ts.
+// walletCorrections.test.ts, reversals in walletReversals.test.ts.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
@@ -11,7 +11,7 @@ import { RECORDS_KEY, type KeyValueStore } from '../src/app/backend/mock/storage
 import { canOpen, moduleByKey, moduleForPath, modulesFor } from '../src/app/modules.ts'
 import type { WalletRepository } from '../src/features/wallet/types.ts'
 import type { Team9Role } from '../src/types/database.ts'
-import { correction, memory, NOW, refuses, setup, topUp } from './support/records.ts'
+import { correction, memory, NOW, refuses, reversal, setup, topUp } from './support/records.ts'
 
 const REFUSED: readonly (Team9Role | null)[] = ['operational_dispatcher', 'fleet_auditor', 'store_keeper', null]
 const wallet = moduleByKey('wallet')!
@@ -27,6 +27,7 @@ const METHODS: Record<keyof WalletRepository, (repository: WalletRepository) => 
   getTopUps: (r) => r.getTopUps(),
   recordTopUp: (r) => r.recordTopUp(TOP_UP),
   recordCorrection: (r) => r.recordCorrection(correction(`top-up-${TOP_UP.request_id}`)),
+  reverseSettlement: (r) => r.reverseSettlement(reversal('demo-trip-3')),
 }
 
 /** Every storage call is recorded, so a refused call can be shown to touch nothing. */
@@ -69,7 +70,7 @@ test('every wallet route belongs to the module and is wrapped in its guard', () 
   assert.deepEqual([...app.matchAll(/path="(\/wallet[^"]*)"/g)].map((match) => match[1]), ['/wallet/settlements', '/wallet/top-ups', '/wallet/rates'])
 })
 
-test('the repository offers the two simulated steps, top-ups and corrections, and no edit, deletion, adjustment, refund, reversal, payout or delivery', () => {
+test('the repository offers the two simulated steps, top-ups, corrections and reversals, and no edit, deletion, adjustment, refund, undo, payout or delivery', () => {
   assert.deepEqual(Object.keys(setup().wallet).sort(), Object.keys(METHODS).sort())
 })
 
@@ -169,9 +170,10 @@ test('completing a trip lists it as waiting for payment, with its quote and save
   assert.deepEqual([row.missing, row.payment_event, row.settled, row.outbox_event], [[], null, null, null])
   // The exact fields: no contact, passenger or document data.
   assert.deepEqual(Object.keys(row).sort(), [
-    'amounts', 'balance_centavos', 'completed_at', 'currency', 'driver_code', 'driver_name', 'driver_share_bps', 'dropoff_label', 'missing', 'outbox_event',
-    'payment_event', 'payment_method', 'payment_record', 'pickup_label', 'plate_number', 'quoted_fare', 'service_type', 'settled', 'settlement', 'trip_id',
+    'amounts', 'balance_centavos', 'completed_at', 'currency', 'driver_code', 'driver_history', 'driver_name', 'driver_share_bps', 'dropoff_label', 'missing', 'outbox_event',
+    'payment_event', 'payment_method', 'payment_record', 'pickup_label', 'plate_number', 'quoted_fare', 'reversals', 'service_type', 'settled', 'settlement', 'trip_id',
   ])
+  assert.deepEqual([row.reversals, row.driver_history], [[], []])
   // Completion posts nothing: balances and ledger are exactly as they were.
   assert.deepEqual(await context.wallet.getOverview(), before)
 })
@@ -220,13 +222,14 @@ test('the wallet makes no network request', async () => {
     const context = setup()
     await context.dispatch.complete('demo-trip-3', 99_999)
     for (const call of Object.values(METHODS)) await call(context.wallet)
-    assert.equal((await context.wallet.listCompletedTrips())[0].settlement, 'settled')
+    const [row] = await context.wallet.listCompletedTrips()
+    assert.deepEqual([row.settlement, row.reversals.length], ['settled', 1])
   } finally {
     globalThis.fetch = original
   }
   assert.equal(requests, 0)
-  for (const file of ['app/backend/mock/walletRepository.ts', 'app/backend/mock/topUps.ts', 'app/backend/mock/corrections.ts', 'app/backend/mock/documentStore.ts', 'features/wallet/types.ts', 'features/wallet/rules.ts',
-    'features/wallet/parts.tsx', 'features/wallet/WalletPage.tsx', 'features/wallet/RatePolicyPage.tsx', 'features/wallet/SettlementMonitorPage.tsx', 'features/wallet/TopUpsPage.tsx', 'features/wallet/CorrectionCard.tsx']) {
+  for (const file of ['app/backend/mock/walletRepository.ts', 'app/backend/mock/topUps.ts', 'app/backend/mock/corrections.ts', 'app/backend/mock/reversals.ts', 'app/backend/mock/settlement.ts', 'app/backend/mock/documentStore.ts', 'features/wallet/types.ts', 'features/wallet/rules.ts',
+    'features/wallet/parts.tsx', 'features/wallet/WalletPage.tsx', 'features/wallet/RatePolicyPage.tsx', 'features/wallet/SettlementMonitorPage.tsx', 'features/wallet/TopUpsPage.tsx', 'features/wallet/CorrectionCard.tsx', 'features/wallet/ReversalCard.tsx']) {
     const source = readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8')
     assert.doesNotMatch(source, /supabase|fetch\(|XMLHttpRequest|WebSocket/i, file)
   }
@@ -234,5 +237,5 @@ test('the wallet makes no network request', async () => {
 
 test('the module lists what is not built', () => {
   const missing = wallet.notBuilt!.join(' ')
-  for (const word of [/payment confirmation/, /Meter readings/, /Real top-up payments/, /Adjustments that do not correct a top-up/, /refunds/, /Payout/, /Delivery to Team 5/]) assert.match(missing, word)
+  for (const word of [/payment confirmation/, /Meter readings/, /Real top-up payments/, /Adjustments that do not correct a top-up/, /passenger refunds/, /reversing a reversal/, /Payout/, /Delivery to Team 5/]) assert.match(missing, word)
 })

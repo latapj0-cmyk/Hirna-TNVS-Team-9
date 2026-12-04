@@ -8,7 +8,7 @@ import { modulesFor } from '../src/app/modules.ts'
 import type { QueueKey } from '../src/features/dashboard/queues.ts'
 import { RecordsError } from '../src/lib/records.ts'
 import type { Team9Role } from '../src/types/database.ts'
-import { correction, driverInput, memory, TODAY, topUp, vehicleInput } from './support/records.ts'
+import { correction, driverInput, memory, reversal, TODAY, topUp, vehicleInput } from './support/records.ts'
 
 const ROLES: readonly Team9Role[] = ['administrator', 'operational_dispatcher', 'store_keeper', 'fleet_auditor']
 const A = 'administrator', D = 'operational_dispatcher', S = 'store_keeper', F = 'fleet_auditor'
@@ -65,6 +65,8 @@ const WALLET: typeof DRIVERS = {
   recordTopUp: [[A], (b) => b.records.wallet.recordTopUp(topUp())],
   // Allowed, but there is no such top-up.
   recordCorrection: [[A], (b) => b.records.wallet.recordCorrection(correction('top-up-x')).catch((error: unknown) => { if (!(error instanceof RecordsError && error.code === 'not_found')) throw error })],
+  // Allowed, but nothing is settled.
+  reverseSettlement: [[A], (b) => b.records.wallet.reverseSettlement(reversal('demo-trip-3')).catch((error: unknown) => { if (!(error instanceof RecordsError && error.code === 'not_found')) throw error })],
 }
 const QUEUE_ROLES: Record<QueueKey, readonly Team9Role[]> = {
   drivers: [A, D, F], vehicles: [A, D, F], trips: [A, D, F], bookings: [A, D, F], compliance: [A, D, F], 'low-stock': [A, S], integrations: [A],
@@ -139,10 +141,11 @@ test('Fleet Auditor receives document status and history, without numbers, refer
 
 test('no method returns a restricted field to a limited role', async () => {
   const backend = signedIn(A)
-  // One settled trip, so that a payment event, a settlement and an outbox event exist.
+  // One settled trip, partly reversed, so that a payment event, a settlement, a reversal and their outbox events exist.
   await backend.records.dispatch.complete('demo-trip-3', 99_999)
   await backend.records.wallet.simulatePayment('demo-trip-3')
   assert.equal((await backend.records.wallet.settle('demo-trip-3')).posted, true)
+  await backend.records.wallet.reverseSettlement(reversal('demo-trip-3', { reason: 'MARK-REVERSAL', issue_reference: 'MARK-REVERSAL' }))
   const { top_up_id } = await backend.records.wallet.recordTopUp(topUp({ reason: 'MARK-TOPUP', external_reference: 'MARK-TOPUP' }))
   await backend.records.wallet.recordCorrection(correction(top_up_id, { reason: 'MARK-TOPUP', issue_reference: 'MARK-TOPUP' }))
   // Plant a marker in every restricted field, then read through every method.
@@ -179,6 +182,7 @@ test('no method returns a restricted field to a limited role', async () => {
     assert.ok(!text.includes('MARK-DRIVER'), `${role} received restricted driver data`)
     assert.ok(!text.includes('MARK-VEHICLE'), `${role} received restricted vehicle data`)
     assert.doesNotMatch(text, /MARK-TOPUP|top.?up|correction|adjustment/i, `${role} received top-up or correction data`)
+    assert.doesNotMatch(text, /MARK-REVERSAL|reversal|reversed/i, `${role} received reversal data`)
     assert.doesNotMatch(text, /wallet|balance|ledger|centavos|share_bps|hasFinancialRecords|opening|earned|prepaid/i, `${role} received wallet data`)
     assert.doesNotMatch(text, /settlement|outbox|idempotency|correlation|payment_reference|platform_fee|net_share|DEMO-(CASH|PAY|T10)|simulated/i, `${role} received settlement or event data`)
     // Mobile numbers are for dispatch only; the Store Keeper receives no driver at all.

@@ -1,13 +1,18 @@
 // Fictional opening balances, share rates, the rate saved at assignment, and what wallets mean for driver records.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { correctionsAgree } from '../src/app/backend/mock/corrections.ts'
 import { createRecords } from '../src/app/backend/mock/repositories.ts'
+import { reversalsAgree } from '../src/app/backend/mock/reversals.ts'
 import { seedRecords, type DemoRecords } from '../src/app/backend/mock/seed.ts'
-import { createRecordsStore, RECORDS_KEY, SCHEMA_VERSION } from '../src/app/backend/mock/storage.ts'
+import { settlementsAgree } from '../src/app/backend/mock/settlement.ts'
+import { createRecordsStore, isDemoRecords, permanent, RECORDS_KEY, SCHEMA_VERSION } from '../src/app/backend/mock/storage.ts'
+import { topUpsAgree } from '../src/app/backend/mock/topUps.ts'
 import { createWallet } from '../src/app/backend/mock/walletRepository.ts'
-import { formatShare, parseShare } from '../src/features/wallet/rules.ts'
+import { formatShare, LEDGER_TYPES, ledgerAgrees, openingsComeFirst, parseShare, WALLET_KINDS } from '../src/features/wallet/rules.ts'
+import type { WalletTransaction } from '../src/features/wallet/types.ts'
 import type { ServiceType } from '../src/types/database.ts'
-import { driverInput, memory, NOW, refuses, setup, TODAY } from './support/records.ts'
+import { at as placeOf, correction, driverInput, memory, moveEntry, NOW, refuses, replay, reversal, setup, staysDamaged, TODAY, topUp } from './support/records.ts'
 
 const stored = (saved: Map<string, string>) => (JSON.parse(saved.get(RECORDS_KEY)!) as { data: DemoRecords }).data
 
@@ -40,6 +45,146 @@ test('opening balances are not earnings, and new demo data has no settlement or 
   assert.ok(stored(saved).walletTransactions.every((entry) => entry.trip_id === null))
   assert.deepEqual([stored(saved).tripSettlements, stored(saved).integrationEvents], [[], []])
   for (const row of (await wallet.getOverview()).wallets) assert.deepEqual([row.settled_trips, row.digital_share_centavos, row.cash_share_centavos], [0, 0, 0])
+})
+
+// ---- The place of an opening balance ----
+
+const DRIVER = 'demo-driver-2' // ₱2,500.00 earned and ₱800.00 load
+const WITHOUT = 'demo-driver-1' // not eligible, so no opening balance
+const openingOf = (driver: string, kind: WalletTransaction['wallet_kind']) => `opening-${driver}-${kind}`
+
+/** Valid records with every type of entry for one driver, recorded with a later time at every step, and a top-up of a driver without opening balances. */
+async function used() {
+  const backing = memory()
+  let minute = 0
+  const clock = () => new Date(NOW.getTime() + (minute += 1) * 60_000)
+  const app = { ...backing, ...createRecords(createRecordsStore(backing.documents, backing.store, clock), () => 'administrator', clock) }
+  const settle = async (booking: string) => {
+    const id = await app.dispatch.assign(booking, DRIVER, 'demo-vehicle-1')
+    for (const status of ['driver_en_route', 'arrived', 'passenger_onboard', 'in_progress'] as const) await app.dispatch.advance(id, status)
+    await app.dispatch.complete(id, 99_999)
+    await app.wallet.simulatePayment(id)
+    assert.equal((await app.wallet.settle(id)).posted, true)
+    return id
+  }
+  const digital = await settle('demo-booking-10')
+  const { top_up_id: id } = await app.wallet.recordTopUp(topUp({ driver_id: DRIVER }))
+  await app.wallet.recordCorrection(correction(id))
+  await app.wallet.recordCorrection(correction(id, { direction: 'credit', amount_centavos: 10_000, issue_reference: 'A-2', seen_corrections: 1 }))
+  const cash = await settle('demo-booking-5')
+  await app.wallet.reverseSettlement(reversal(digital, { seen_corrections: 2 }))
+  await app.wallet.reverseSettlement(reversal(cash, { issue_reference: 'R-2', seen_corrections: 2, seen_reversals: 1 }))
+  await app.wallet.recordTopUp(topUp({ driver_id: WITHOUT }))
+  return { app, clock, valid: stored(app.saved) }
+}
+/** Every balance and every other record agrees, so only the place of the opening balances can be wrong. */
+const othersAgree = (r: DemoRecords) =>
+  ledgerAgrees(r.driverWallets, r.walletTransactions) && settlementsAgree(r) && topUpsAgree(r) && correctionsAgree(r) && reversalsAgree(r)
+
+test('both balances of an eligible driver start with their own opening entry, others start without one, and all later entries follow', async () => {
+  const { app, valid } = await used()
+  for (const records of [seedRecords(NOW), valid]) {
+    assert.ok(isDemoRecords(records) && openingsComeFirst(records.walletTransactions))
+    for (const { driver_id } of records.driverWallets) {
+      for (const kind of WALLET_KINDS) {
+        const own = records.walletTransactions.filter((entry) => entry.driver_id === driver_id && entry.wallet_kind === kind)
+        const granted = records.walletSetup.opening_balance_driver_ids.includes(driver_id)
+        assert.deepEqual(own.flatMap((entry, index) => (entry.transaction_type === 'opening_balance' ? [[index, entry.id]] : [])), granted ? [[0, openingOf(driver_id, kind)]] : [])
+      }
+    }
+  }
+  assert.deepEqual(valid.walletTransactions.filter((entry) => entry.driver_id === WITHOUT).map((entry) => [entry.transaction_type, entry.balance_after_centavos]), [['top_up', 50_000]])
+  assert.equal((await app.wallet.getOverview()).ledger.length, valid.walletTransactions.length)
+  // Only entries of the same driver and the same balance count: here the earned payout was used before the load starts.
+  const apart = structuredClone(valid)
+  moveEntry(apart, openingOf(DRIVER, 'prepaid_load'), (rest) => rest.findIndex((entry) => entry.transaction_type === 'trip_credit') + 1)
+  assert.equal(isDemoRecords(apart), true)
+})
+
+test('an opening balance after any other entry of its driver and balance is damaged, also when every balance adds up', async () => {
+  const { app, clock, valid } = await used()
+  const later = valid.walletTransactions.filter((entry) => entry.driver_id === DRIVER && entry.transaction_type !== 'opening_balance')
+  // A settlement credit and commission, a top-up, corrections both ways and reversals of both kinds: every type there is.
+  assert.deepEqual([...new Set(later.map((entry) => entry.transaction_type as string))].sort(), Object.keys(LEDGER_TYPES).filter((type) => type !== 'opening_balance').sort())
+  const late: [string, (r: DemoRecords) => void][] = [
+    ...later.map((entry): [string, (r: DemoRecords) => void] => [entry.transaction_type, (r) => moveEntry(r, openingOf(DRIVER, entry.wallet_kind), (rest) => placeOf(rest, entry.id) + 1)]),
+    ...WALLET_KINDS.map((kind): [string, (r: DemoRecords) => void] => [`everything, ${kind}`, (r) => moveEntry(r, openingOf(DRIVER, kind), (rest) => rest.length)]),
+  ]
+  for (const [name, change] of late) {
+    const records = structuredClone(valid)
+    change(records)
+    assert.deepEqual([othersAgree(records), openingsComeFirst(records.walletTransactions)], [true, false], name)
+    await staysDamaged(records, name)
+    const saved = app.saved.get(RECORDS_KEY)
+    await assert.rejects(createRecordsStore(app.documents, app.store, clock).update(change), refuses('blocked'), name)
+    assert.equal(app.saved.get(RECORDS_KEY), saved, name)
+  }
+})
+
+test('a driver and balance with two opening balances is damaged, wherever the second one stands', async () => {
+  const { valid } = await used()
+  for (const kind of WALLET_KINDS) {
+    const add = (id: string, to: (rest: WalletTransaction[]) => number) => (r: DemoRecords) => {
+      const copy = { ...r.walletTransactions.find((entry) => entry.id === openingOf(DRIVER, kind))!, id }
+      r.walletTransactions.splice(to(r.walletTransactions), 0, copy)
+      const wallet = r.driverWallets.find((row) => row.driver_id === DRIVER)!
+      if (kind === 'earned_payout') wallet.earned_payout_centavos += copy.amount_centavos
+      else wallet.prepaid_load_centavos += copy.amount_centavos
+      replay(r)
+    }
+    const own = openingOf(DRIVER, kind)
+    const twice: Record<string, (r: DemoRecords) => unknown> = {
+      'directly after the first, same ID': add(own, (rest) => placeOf(rest, own) + 1),
+      'directly after the first, other ID': add('opening-x', (rest) => placeOf(rest, own) + 1),
+      'at the very start': add('opening-x', () => 0),
+      'at the end': add('opening-x', (rest) => rest.length),
+      // The number of opening entries is right here.
+      'in place of the one of the other balance': (r) => {
+        const other = r.walletTransactions.find((entry) => entry.driver_id === DRIVER && entry.transaction_type === 'opening_balance' && entry.wallet_kind !== kind)!
+        const wallet = r.driverWallets.find((row) => row.driver_id === DRIVER)!
+        const change = kind === 'earned_payout' ? other.amount_centavos : -other.amount_centavos
+        wallet.earned_payout_centavos += change
+        wallet.prepaid_load_centavos -= change
+        other.wallet_kind = kind
+        replay(r)
+      },
+    }
+    for (const [name, change] of Object.entries(twice)) {
+      const records = structuredClone(valid)
+      change(records)
+      assert.deepEqual([othersAgree(records), openingsComeFirst(records.walletTransactions)], [true, false], `${kind}: ${name}`)
+      await staysDamaged(records, `${kind}: ${name}`)
+    }
+  }
+})
+
+test('an opening balance of zero is not a valid entry, and none can be added later', async () => {
+  const give = (amount: number) => (r: DemoRecords) => {
+    r.walletSetup.opening_balance_driver_ids.push(WITHOUT)
+    const wallet = r.driverWallets.find((row) => row.driver_id === WITHOUT)!
+    for (const wallet_kind of WALLET_KINDS) {
+      r.walletTransactions.push({ ...r.walletTransactions[0], id: openingOf(WITHOUT, wallet_kind), driver_id: WITHOUT, wallet_kind, amount_centavos: amount })
+    }
+    wallet.earned_payout_centavos += amount
+    wallet.prepaid_load_centavos += amount
+    replay(r)
+  }
+  const zero = seedRecords(NOW)
+  give(0)(zero)
+  assert.deepEqual([othersAgree(zero), openingsComeFirst(zero.walletTransactions)], [true, true])
+  await staysDamaged(zero, 'zero')
+  // A driver without entries: the records would be valid, but how the wallets were set up is fixed.
+  const app = setup()
+  await app.drivers.list()
+  const store = createRecordsStore(app.documents, app.store, () => NOW)
+  let text = app.saved.get(RECORDS_KEY)
+  await assert.rejects(store.update((r) => { const before = structuredClone(r); give(100)(r); assert.ok(isDemoRecords(r)); assert.notEqual(permanent(r, before), permanent(before)) }), refuses('blocked'))
+  assert.equal(app.saved.get(RECORDS_KEY), text)
+  // A driver with a top-up: the place is wrong as well.
+  await app.wallet.recordTopUp(topUp({ driver_id: WITHOUT }))
+  text = app.saved.get(RECORDS_KEY)
+  await assert.rejects(store.update((r) => { give(100)(r); assert.deepEqual([othersAgree(r), isDemoRecords(r)], [true, false]) }), refuses('blocked'))
+  assert.equal(app.saved.get(RECORDS_KEY), text)
 })
 
 test('the starting rates are 85% for TNVS services and 95% for Metered Taxi', async () => {

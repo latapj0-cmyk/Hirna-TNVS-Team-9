@@ -2,13 +2,16 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import { correctionsAgree } from '../src/app/backend/mock/corrections.ts'
 import { createRecords } from '../src/app/backend/mock/repositories.ts'
+import { postReversal, reversalsAgree } from '../src/app/backend/mock/reversals.ts'
 import { seedRecords, type DemoRecords } from '../src/app/backend/mock/seed.ts'
-import { eventsAreUnique, postSettlement, receivePaymentEvent, settlementStatus, simulatedPaymentEvent } from '../src/app/backend/mock/settlement.ts'
+import { eventsAreUnique, postSettlement, receivePaymentEvent, settlementsAgree, settlementStatus, simulatedPaymentEvent } from '../src/app/backend/mock/settlement.ts'
 import { createRecordsStore, isDemoRecords, permanent, RECORDS_KEY, SCHEMA_VERSION } from '../src/app/backend/mock/storage.ts'
-import { fareCentavos, isWhole, splitFare } from '../src/features/wallet/rules.ts'
+import { topUpsAgree } from '../src/app/backend/mock/topUps.ts'
+import { fareCentavos, isWhole, ledgerAgrees, splitFare } from '../src/features/wallet/rules.ts'
 import type { PaymentEvent, SentPaymentEvent, SettlementEvent } from '../src/features/wallet/types.ts'
-import { memory, NOW, refuses, setup } from './support/records.ts'
+import { at, memory, move, NOW, refuses, reversal, setup, staysDamaged } from './support/records.ts'
 
 type App = ReturnType<typeof setup>
 const stored = (app: Pick<App, 'saved'>) => (JSON.parse(app.saved.get(RECORDS_KEY)!) as { data: DemoRecords }).data
@@ -755,6 +758,137 @@ test('a payment event is not recorded before it happened; the same moment is all
   const at = (occurred: Date) => { const records = stored(app); return [receivePaymentEvent(records, { ...sent, occurred_at: occurred.toISOString() }, NOW), isDemoRecords(records)] }
   assert.throws(() => at(shifted(1)), (error: unknown) => refuses('invalid')(error) && /in the future/.test((error as Error).message))
   assert.deepEqual([at(NOW), at(shifted(-1))], [[true, true], [true, true]])
+})
+
+const BOOKINGS = { digital: 'demo-booking-10', cash: 'demo-booking-5' } as const
+const PAYMENT_TYPES = { digital: 'payment.confirmed', cash: 'payment.cash_collected' } as const
+/**
+ * Valid records with a digital and a cash trip of two drivers, both paid, settled and partly reversed, with a later time at
+ * every step. Both payment events are recorded first, and the trips are settled in the other order, which is allowed.
+ */
+async function history() {
+  const backing = memory()
+  let minute = 0
+  const clock = () => new Date(NOW.getTime() + (minute += 1) * 60_000)
+  const app = { ...backing, ...createRecords(createRecordsStore(backing.documents, backing.store, clock), () => 'administrator', clock) }
+  const trips = { digital: await ride(app, BOOKINGS.digital), cash: await ride(app, BOOKINGS.cash, 'demo-driver-14', 'demo-vehicle-2') }
+  for (const id of [trips.digital, trips.cash]) await app.wallet.simulatePayment(id)
+  for (const id of [trips.cash, trips.digital]) assert.equal((await app.wallet.settle(id)).posted, true)
+  const settled = stored(app)
+  for (const id of [trips.digital, trips.cash]) await app.wallet.reverseSettlement(reversal(id))
+  const valid = stored(app)
+  const of = (kind: keyof typeof trips) => valid.tripSettlements.find((settlement) => settlement.trip_id === trips[kind])!
+  return { app, clock, settled, valid, of }
+}
+/** Everything but the settlements agrees, so only their check can refuse. */
+const othersAgree = (r: DemoRecords) => ledgerAgrees(r.driverWallets, r.walletTransactions) && topUpsAgree(r) && correctionsAgree(r) && reversalsAgree(r)
+
+test('a settlement event is queued after the payment event of its own kind, and settled and reversed histories read back', async () => {
+  const { app, settled, valid, of } = await history()
+  for (const kind of ['digital', 'cash'] as const) {
+    const { payment_event_id, outbox_event_id, booking_id } = of(kind)
+    const payment = inbound(valid).find((event) => event.id === payment_event_id)!
+    assert.deepEqual([booking_id, payment.event_type, payment.payload.external_booking_id], [BOOKINGS[kind], PAYMENT_TYPES[kind], `DEMO-T10-${BOOKINGS[kind]}`])
+    const places = [payment_event_id, outbox_event_id].map((id) => at(valid.integrationEvents, id))
+    assert.ok(places[0] >= 0 && places[0] < places[1], String(places))
+    const queued = outbound(valid).find((event) => event.id === outbox_event_id)!
+    assert.deepEqual([queued.event_type, queued.status, queued.attempts, queued.simulated], ['trip.settlement.posted', 'queued', 0, true])
+  }
+  assert.deepEqual([valid.settlementReversals.length, isDemoRecords(settled), isDemoRecords(valid)], [2, true, true])
+  assert.equal((await app.wallet.getOverview()).ledger.length, valid.walletTransactions.length)
+  // Only before or after counts. A payment event recorded for a later settlement may stand anywhere before it.
+  const near = structuredClone(valid)
+  move(near.integrationEvents, of('digital').payment_event_id, (rest) => at(rest, of('digital').outbox_event_id))
+  assert.equal(isDemoRecords(near), true)
+})
+
+test('a settlement event that stands before its payment event is damaged, also when every other record and every time agrees', async () => {
+  const { app, clock, valid, of } = await history()
+  for (const kind of ['digital', 'cash'] as const) {
+    const { payment_event_id: payment, outbox_event_id: posted } = of(kind)
+    const early: Record<string, (r: DemoRecords) => void> = {
+      'directly before the payment event': (r) => move(r.integrationEvents, posted, (rest) => at(rest, payment)),
+      'at the very start': (r) => move(r.integrationEvents, posted, () => 0),
+      'the payment event moved directly after it': (r) => move(r.integrationEvents, payment, (rest) => at(rest, posted) + 1),
+      'the payment event moved to the end': (r) => move(r.integrationEvents, payment, (rest) => rest.length),
+    }
+    for (const [name, change] of Object.entries(early)) {
+      const records = structuredClone(valid)
+      change(records)
+      const label = `${kind}: ${name}`
+      assert.deepEqual([othersAgree(records), settlementsAgree(records)], [true, false], label)
+      await staysDamaged(records, label)
+      const saved = app.saved.get(RECORDS_KEY)
+      await assert.rejects(createRecordsStore(app.documents, app.store, clock).update(change), refuses('blocked'), label)
+      assert.equal(app.saved.get(RECORDS_KEY), saved, label)
+    }
+  }
+})
+
+test('a change that adds a payment event and the settlement event, but the wrong way round, is not saved', async () => {
+  for (const booking of Object.values(BOOKINGS)) {
+    for (const reversed of [false, true]) {
+      const app = setup()
+      const id = await ride(app, booking)
+      const text = app.saved.get(RECORDS_KEY)
+      const all = (swap: boolean) => (records: DemoRecords) => {
+        const before = structuredClone(records)
+        receivePaymentEvent(records, simulatedPaymentEvent(id, records), NOW)
+        assert.equal(postSettlement(records, id, NOW).posted, true)
+        if (reversed) postReversal(records, reversal(id), NOW)
+        if (swap) move(records.integrationEvents, records.tripSettlements[0].outbox_event_id, () => 0)
+        assert.ok(othersAgree(records))
+        assert.equal(permanent(records, before), permanent(before)) // only added events, so this has nothing to say
+      }
+      await assert.rejects(storeOf(app).update(all(true)), refuses('blocked'), booking)
+      assert.equal(app.saved.get(RECORDS_KEY), text)
+      await storeOf(app).update(all(false))
+      assert.deepEqual([stored(app).tripSettlements.length, stored(app).integrationEvents.length], [1, reversed ? 3 : 2])
+    }
+  }
+})
+
+test('the payment event of a settlement is there once, is of its own booking and has the type of its payment method', async () => {
+  const { settled: valid, of } = await history()
+  for (const kind of ['digital', 'cash'] as const) {
+    const { payment_event_id: own, outbox_event_id: posted } = of(kind)
+    const { payment_event_id: other } = of(kind === 'digital' ? 'cash' : 'digital')
+    const settlement = (r: DemoRecords) => r.tripSettlements.find((candidate) => candidate.outbox_event_id === posted)!
+    const payment = (r: DemoRecords, id = own) => inbound(r).find((event) => event.id === id)!
+    const remove = (r: DemoRecords, id: string) => { r.integrationEvents.splice(at(r.integrationEvents, id), 1) }
+    const again = (r: DemoRecords) => ({ ...structuredClone(payment(r)), id: 'event-t10-x', idempotency_key: 't10-x' })
+    const broken: Record<string, (r: DemoRecords) => unknown> = {
+      'the event of another booking': (r) => { settlement(r).payment_event_id = other },
+      'the event of another booking, also followed by the settlement event': (r) => {
+        const { correlation_id, external_reference } = payment(r, other)
+        settlement(r).payment_event_id = other
+        const queued = outbound(r).find((event) => event.id === posted)!
+        Object.assign(queued, { correlation_id, external_reference })
+        queued.payload.external_booking_id = external_reference
+      },
+      'an event that does not exist': (r) => { settlement(r).payment_event_id = 'event-x' },
+      'the settlement event itself': (r) => { settlement(r).payment_event_id = posted },
+      'no event': (r) => { settlement(r).payment_event_id = null as never },
+      'payment event missing': (r) => remove(r, own),
+      'payment event twice, same ID': (r) => r.integrationEvents.push(structuredClone(payment(r))),
+      'payment event twice, other ID': (r) => r.integrationEvents.push(again(r)),
+      'payment event twice, other ID and reference': (r) => { const copy = again(r); copy.payload.payment_reference = 'OTHER'; r.integrationEvents.push(copy) },
+      'payment event twice, the copy first and the original last': (r) => { r.integrationEvents.unshift(structuredClone(payment(r))); r.integrationEvents.push(...r.integrationEvents.splice(r.integrationEvents.findLastIndex((event) => event.id === own), 1)) },
+      'payment event made one of the other booking': (r) => {
+        payment(r).external_reference = payment(r).payload.external_booking_id = payment(r, other).external_reference
+      },
+      'type of the other payment method': (r) => {
+        const type = PAYMENT_TYPES[kind === 'digital' ? 'cash' : 'digital']
+        Object.assign(payment(r), { event_type: type, provisional: type === 'payment.cash_collected' })
+      },
+    }
+    for (const [name, change] of Object.entries(broken)) {
+      const records = structuredClone(valid)
+      change(records)
+      assert.deepEqual([othersAgree(records), settlementsAgree(records)], [true, false], `${kind}: ${name}`)
+      await staysDamaged(records, `${kind}: ${name}`)
+    }
+  }
 })
 
 // ---- What the screens receive ----

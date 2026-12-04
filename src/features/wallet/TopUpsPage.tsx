@@ -47,7 +47,7 @@ export function TopUpsPage() {
               {selected && <TopUpDetail topUp={selected} onClear={clear} />}
               {selected && owner && (
                 <CorrectionCard
-                  key={selected.id} topUp={selected} loadCentavos={owner.prepaid_load_centavos} typed={corrections[selected.id]}
+                  key={selected.id} topUp={selected} loadCentavos={owner.prepaid_load_centavos} history={owner.history} typed={corrections[selected.id]}
                   onDraft={(next) => setCorrections((all) => ({ ...all, [selected.id]: next }))} onChanged={reload}
                 />
               )}

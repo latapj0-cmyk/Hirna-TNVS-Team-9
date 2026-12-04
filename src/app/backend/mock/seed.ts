@@ -10,7 +10,7 @@ import type { BookingStatus, DocumentType, DriverStatus, PaymentMethod, ServiceT
 import { addDays, manilaDate, manilaDayStartIso } from '../../../utils/datetime.ts'
 import { driverEligibility } from '../../../features/drivers/rules.ts'
 import { currentShareRule, DEFAULT_SHARE_BPS, SERVICE_TYPES, WALLET_KINDS } from '../../../features/wallet/rules.ts'
-import type { DriverWallet, FareSplitRule, IntegrationEvent, TripSettlement, WalletCorrection, WalletSetup, WalletTopUp, WalletTransaction } from '../../../features/wallet/types.ts'
+import type { DriverWallet, FareSplitRule, IntegrationEvent, SettlementReversal, TripSettlement, WalletCorrection, WalletSetup, WalletTopUp, WalletTransaction } from '../../../features/wallet/types.ts'
 
 /** The one digital booking with a MOCK payment confirmation: seed data only, no payment exists. */
 export const MOCK_CONFIRMED_BOOKING_ID = 'demo-booking-10'
@@ -24,7 +24,9 @@ export type SettlementRecords = { tripSettlements: TripSettlement[]; integration
 export type TopUpRecords = { walletTopUps: WalletTopUp[] }
 /** Added in version 6, empty. */
 export type CorrectionRecords = { walletCorrections: WalletCorrection[] }
-export type DemoRecords = Operations & WalletRecords & SettlementRecords & TopUpRecords & CorrectionRecords
+/** Added in version 7, empty. */
+export type ReversalRecords = { settlementReversals: SettlementReversal[] }
+export type DemoRecords = Operations & WalletRecords & SettlementRecords & TopUpRecords & CorrectionRecords & ReversalRecords
 
 const OPENING_EARNED = 250_000
 const OPENING_LOAD = 80_000
@@ -75,7 +77,7 @@ export function seedRecords(now: Date): DemoRecords {
     const booking = operations.bookings.find((candidate) => candidate.id === trip.booking_id)
     return booking ? { ...trip, driver_share_bps: currentShareRule(wallets.fareSplitRules, booking.service_type)?.driver_share_bps ?? null } : trip
   })
-  return { ...operations, trips, ...wallets, tripSettlements: [], integrationEvents: [], walletTopUps: [], walletCorrections: [] }
+  return { ...operations, trips, ...wallets, tripSettlements: [], integrationEvents: [], walletTopUps: [], walletCorrections: [], settlementReversals: [] }
 }
 
 export function seedOperations(now: Date): Operations {

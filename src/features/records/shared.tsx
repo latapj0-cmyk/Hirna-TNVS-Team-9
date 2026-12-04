@@ -47,7 +47,7 @@ export function ResetDemoData({ onDone }: { onDone: () => void }) {
             )
           }}
         >
-          <p>All changes saved in this browser to drivers, vehicles, bookings, trips, wallets and share rates are replaced by the starting demo records. This includes trip history, the demo wallet ledger, simulated payment events, settlements, top-ups and corrections.</p>
+          <p>All changes saved in this browser to drivers, vehicles, bookings, trips, wallets and share rates are replaced by the starting demo records. This includes trip history, the demo wallet ledger, simulated payment events, settlements, reversals, top-ups and corrections.</p>
           <p className="mt-2">A copy of the current records is saved first. If it cannot be saved, nothing is reset. The app has no screen to restore it.</p>
           {error && <p role="alert" className="mt-2 text-rose-800">{error}</p>}
         </ConfirmDialog>

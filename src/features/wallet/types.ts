@@ -17,16 +17,18 @@ export type DriverWallet = {
 
 /**
  * Append-only. `opening_balance` is a fictional starting balance: not a trip, not earned and not settled. `top_up` is
- * written by a top-up, the two corrections by a correction of a top-up, and the other two by a settlement.
- * `opening_balance`, the corrections and `direction` exist in the mock only, not in SQL.
+ * written by a top-up, the two corrections by a correction of a top-up, the next two by a settlement and the last two by
+ * its reversal. `opening_balance`, the corrections, the reversals and `direction` exist in the mock only, not in SQL.
  */
 export type WalletTransaction = {
   id: string
   driver_id: string
   wallet_kind: WalletKind
   transaction_type: 'opening_balance' | 'top_up' | 'correction_credit' | 'correction_debit' | 'trip_credit' | 'cash_commission_debit'
+    | 'settlement_reversal_debit' | 'commission_restoration_credit'
   direction: 'credit' | 'debit'
   amount_centavos: number
+  /** Below zero only in the earned payout balance, after a reversal. */
   balance_after_centavos: number
   /** Null for an opening balance, a top-up and a correction. */
   trip_id: string | null
@@ -81,7 +83,7 @@ export type WalletCorrection = {
   direction: 'credit' | 'debit'
   amount_centavos: number
   currency: 'PHP'
-  /** Names the mistake that is corrected. Used once per driver, whatever the spacing and letter case. */
+  /** Names the mistake that is corrected. Used once per driver, in corrections and reversals together, whatever the spacing and letter case. */
   issue_reference: string
   reason: string
   wallet_transaction_id: string
@@ -95,6 +97,8 @@ export type WalletCorrection = {
 export type CorrectionRequest = Pick<WalletCorrection, 'request_id' | 'top_up_id' | 'direction' | 'amount_centavos' | 'issue_reference' | 'reason'> & {
   /** How many corrections of this top-up the screen knew. Another number means that one was added since. */
   seen_corrections: number
+  /** How many settlement reversals of this driver the screen knew. One added since may be about the same mistake. */
+  seen_reversals: number
 }
 
 /** One rate and the time it applied. A change closes the current rule and adds a new one. */
@@ -227,9 +231,65 @@ export type AdjustmentEvent = {
   created_at: string
 }
 
-export type IntegrationEvent = PaymentEvent | SettlementEvent | AdjustmentEvent
+/**
+ * The demo outbox entry for Team 5 about a reversed settlement. PROVISIONAL: Team 5 has agreed neither the name nor the
+ * fields. It stays queued: nothing here can send it. It is no passenger refund.
+ */
+export type ReversalEvent = {
+  id: string
+  direction: 'outbound'
+  source_team: 'team9'
+  target_team: 'team5'
+  event_type: 'trip.settlement.reversed'
+  schema_version: '1.0'
+  /** The same as in the settlement event. */
+  correlation_id: string
+  /** Made from the trip and the sequence, so that no reversal can be reported twice. */
+  idempotency_key: string
+  external_reference: string
+  occurred_at: string
+  payload: {
+    reversal_id: string
+    sequence: number
+    settlement_id: string
+    settlement_event_id: string
+    trip_id: string
+    booking_id: string
+    external_booking_id: string
+    driver_id: string
+    payment_method: PaymentMethod
+    currency: 'PHP'
+    original_gross_fare_centavos: number
+    original_driver_net_share_centavos: number
+    original_platform_fee_centavos: number
+    gross_reversed_centavos: number
+    driver_share_reversed_centavos: number
+    platform_fee_reversed_centavos: number
+    /** This reversal and all earlier ones of the settlement. */
+    cumulative_gross_reversed_centavos: number
+    cumulative_driver_share_reversed_centavos: number
+    cumulative_platform_fee_reversed_centavos: number
+    fully_reversed: boolean
+    /** `informational` for a cash trip: the driver was paid in cash, and no balance is reduced by the share. */
+    driver_share_effect: 'debited' | 'informational'
+    wallet_kind: WalletKind
+    wallet_direction: 'credit' | 'debit'
+    wallet_change_centavos: number
+    original_wallet_transaction_id: string | null
+    wallet_transaction_id: string | null
+    reversed_at: string
+    simulated: true
+  }
+  simulated: true
+  provisional: true
+  status: 'queued'
+  attempts: 0
+  created_at: string
+}
 
-/** At most one per trip, written together with its ledger entry, balance and outbox event. Never changed. */
+export type IntegrationEvent = PaymentEvent | SettlementEvent | AdjustmentEvent | ReversalEvent
+
+/** At most one per trip, written together with its ledger entry, balance and outbox event. Never changed, also not by a reversal. */
 export type TripSettlement = {
   id: string
   trip_id: string
@@ -253,6 +313,65 @@ export type TripSettlement = {
   simulated: true
 }
 
+/**
+ * A SIMULATED reversal of all or part of one settlement, recorded by the administrator. It is written together with its
+ * ledger entry, balance and queued Team 5 event, and never changed or removed. The settlement itself stays as it is. No
+ * passenger is refunded, and a reversal cannot itself be reversed.
+ */
+export type SettlementReversal = {
+  /** Made from the trip and the sequence. */
+  id: string
+  request_id: string
+  /** 1 for the first reversal of the settlement. */
+  sequence: number
+  settlement_id: string
+  trip_id: string
+  booking_id: string
+  driver_id: string
+  payment_event_id: string
+  /** The Team 5 event of the settlement. */
+  settlement_event_id: string
+  /** The credit of a digital trip or the commission debit of a cash trip. Null if the settlement changed no balance. */
+  original_wallet_transaction_id: string | null
+  /** Every earlier reversal of the same settlement, in order. */
+  prior_reversal_ids: string[]
+  payment_method: PaymentMethod
+  currency: 'PHP'
+  gross_reversed_centavos: number
+  /** Worked out from the amounts of the settlement and the earlier reversals. The two add up to the gross. */
+  driver_share_centavos: number
+  platform_fee_centavos: number
+  /** Null when there is nothing to debit or restore: no entry of zero is written. */
+  wallet_transaction_id: string | null
+  outbox_event_id: string
+  /** Names what went wrong. Used once per driver, in corrections and reversals together, whatever the spacing and letter case. */
+  issue_reference: string
+  reason: string
+  recorded_by: 'administrator'
+  created_at: string
+  simulated: true
+}
+
+/** What the administrator enters, and what the screen showed at that moment. Every other amount comes from the saved records. */
+export type ReversalRequest = Pick<SettlementReversal, 'request_id' | 'settlement_id' | 'gross_reversed_centavos' | 'issue_reference' | 'reason'> & {
+  /** How many reversals of this driver the screen knew, and how many corrections. Another number means that one was added since. */
+  seen_reversals: number
+  seen_corrections: number
+}
+
+/** A correction or reversal of a driver, as shown beside the other kind. Both can put the same mistake right, but only one should. */
+export type CompensationView = {
+  kind: 'correction' | 'reversal'
+  id: string
+  /** The top-up or the trip. */
+  original_id: string
+  issue_reference: string
+  wallet_kind: WalletKind
+  direction: 'credit' | 'debit'
+  amount_centavos: number
+  created_at: string
+}
+
 /** Where a trip stands. Worked out from the records each time and never stored. */
 export type SettlementState =
   | 'not_completed' | 'not_settleable' | 'awaiting_fare' | 'awaiting_payment' | 'insufficient_prepaid_load' | 'ready_to_settle' | 'settled'
@@ -265,6 +384,12 @@ export type SettlementAmounts = {
   wallet_kind: WalletKind
   direction: 'credit' | 'debit'
   change_centavos: number
+}
+
+export type ReversalView = Omit<SettlementReversal, 'request_id'> & {
+  /** Null if no entry was written. */
+  balance_after_centavos: number | null
+  outbox_event: ReversalEvent | null
 }
 
 export type CompletedTripSettlement = {
@@ -293,6 +418,10 @@ export type CompletedTripSettlement = {
   payment_event: PaymentEvent | null
   settled: TripSettlement | null
   outbox_event: SettlementEvent | null
+  /** Reversals of this settlement, oldest first. The trip stays settled, whatever was reversed. */
+  reversals: ReversalView[]
+  /** Every correction and reversal of the driver, oldest first. Empty until the trip is settled. */
+  driver_history: CompensationView[]
   /** Information this particular trip lacks. */
   missing: string[]
 }
@@ -307,6 +436,9 @@ export type WalletView = Pick<DriverWallet, 'driver_id' | 'earned_payout_centavo
   digital_share_centavos: number
   /** Driver share of cash trips. The driver keeps it in cash, so it is in no balance. */
   cash_share_centavos: number
+  /** The parts of the two that were reversed. */
+  digital_share_reversed_centavos: number
+  cash_share_reversed_centavos: number
 }
 
 export type WalletTransactionView = WalletTransaction & { driver_code: string; driver_name: string }
@@ -338,6 +470,8 @@ export type TopUpDriver = {
   driver_status: DriverStatus
   prepaid_load_centavos: number
   top_up_count: number
+  /** Every correction and reversal of the driver, oldest first. */
+  history: CompensationView[]
   last_top_up: Pick<WalletTopUp, 'amount_centavos' | 'external_reference' | 'created_at'> | null
 }
 
@@ -372,4 +506,9 @@ export type WalletRepository = {
    * if this very request was recorded before.
    */
   recordCorrection: (request: CorrectionRequest) => Promise<{ posted: boolean; correction_id: string }>
+  /**
+   * Adds a SIMULATED reversal of all or part of a settlement, which itself stays as it is, and queues its Team 5 event.
+   * `posted` is false if this very request was recorded before.
+   */
+  reverseSettlement: (request: ReversalRequest) => Promise<{ posted: boolean; reversal_id: string }>
 }

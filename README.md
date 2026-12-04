@@ -17,7 +17,7 @@ In mock mode:
 - All records are fictional (`src/app/backend/mock/`).
 - Drivers and vehicles can be browsed and, as administrator, changed. Bookings and trips can be worked
   by the administrator and the dispatcher. The administrator can see fictional driver wallets, change the
-  share rates, and simulate payment events, settlements, top-ups and their corrections. The other modules are read-only or not built.
+  share rates, and simulate payment events, settlements and their reversals, and top-ups and their corrections. The other modules are read-only or not built.
 - The Supabase client module is never loaded, and the Supabase URL and key are blanked out of the app.
 - Demo sign-in is not security. Anyone can pick any role, and every rule below runs in the browser only.
 
@@ -59,11 +59,12 @@ processing.
 
 **Balances.** Every driver has one wallet with two separate balances, which are never merged:
 
-- **Earned Payout Balance:** for money owed to the driver from settled GCash, card or Maya trips.
+- **Earned Payout Balance:** for money owed to the driver from settled GCash, card or Maya trips. Only a reversal can
+  take it below zero (see Reversals below).
 - **Prepaid Load Balance:** for load kept with the platform, from which the platform fee of cash trips is
-  taken at settlement.
+  taken at settlement. It is never below zero.
 
-New demo data holds **fictional opening balances** only. They are not trip earnings, top-ups, corrections or settlements.
+New demo data holds **fictional opening balances** only. They are not trip earnings, top-ups, corrections or settlements, and cannot be reversed.
 They are given once, when the demo records are created or upgraded, to seeded demo
 drivers who meet the existing eligibility rule on that Manila date:
 
@@ -98,7 +99,7 @@ actions by the administrator in the settlement monitor. Nothing runs by itself o
 | Insufficient prepaid load | The event is recorded and kept, but the load does not cover the fee of a cash trip. Nothing else is posted. The administrator can retry |
 | Awaiting verified fare | Metered Taxi, which needs a verified meter reading that cannot be entered yet, or an unusable fare |
 | Cannot be settled | No linked booking or no saved rate. Nothing is reconstructed |
-| Settled (simulated) | Posted and final |
+| Settled (simulated) | Posted, and never changed or settled again. A reversal is recorded beside it, and the list then also says Partly reversed or Fully reversed |
 
 **Amounts.** The fare is the booking's and the rate is the one saved at assignment; no amount can be typed. The
 driver share is rounded to the centavo, half up, and the platform fee is the rest, so the two always add up to
@@ -148,12 +149,54 @@ or correction, and there is no adjustment without a top-up.
 - A correction never takes more than the driver's current Prepaid Load Balance. One that is too large is refused in full, not
   made smaller. It may leave too little load for a cash trip, which then waits like any other.
 - A reason and an issue reference are required. The issue reference names the mistake and can be used once per driver, also
-  after the correction was undone; spacing around and between words, and letter case, make no difference.
+  after the correction was undone; spacing around and between words, and letter case, make no difference. Corrections and
+  reversals share these references: one that a reversal of the driver has is refused here, and the other way round.
 - Double clicks, retries and screens that are out of date are handled as for top-ups. If the computer's clock shows a time
   before the top-up or its last correction, the correction is refused.
 - The correction, its ledger entry, the new balance and one queued `wallet.adjustment.posted` event for Team 5 are saved in
   one transaction. This event type is **provisional, awaiting Team 5 contract approval**, exists in mock mode only and is
   never sent. It leaves out the reason and the issue reference, and says that Team 5 was not told of the top-up.
+
+**Reversals** put right a settlement, or part of it. They are simulated and recorded by the administrator after selecting a
+settled trip in the settlement monitor. No passenger is refunded, no money moves, and Team 10 is not told.
+
+- The settlement, its ledger entry and its Team 5 event stay as they are. A reversal adds an entry of its own, and names the
+  settlement and the earlier reversals of it. A reversal cannot be reversed or undone.
+- Only the amount of the fare is entered, from ₱0.01 up to what was not reversed yet, or all of that. One that is too large is
+  refused in full. A fully reversed trip can be neither reversed nor settled again.
+- The driver share and platform fee of the amount are worked out from the posted amounts, not from the rate. The share of
+  everything reversed so far is rounded to the centavo, half up, and this reversal gets the difference to the one before, so
+  that the parts always add up to the settlement. The fee is the rest.
+- The trip, booking, driver, payment event, ledger entry and Team 5 event of the settlement are checked again when a reversal
+  is saved. If one is missing or differs, it is refused. The driver can have any status.
+
+| | Digital trip (GCash, card, Maya) | Cash trip |
+|---|---|---|
+| Driver share | Taken back from the Earned Payout Balance | For information only: the driver keeps the cash |
+| Platform fee | Reported in the Team 5 event only | Given back to the Prepaid Load Balance, never more than was taken |
+| Other balance | Prepaid Load Balance not touched | Earned Payout Balance not touched |
+
+| Trip | Reversed | Driver share | Platform fee | Balance |
+|---|---|---|---|---|
+| `demo-booking-10`, GCash, ₱280.00 | ₱100.00, then ₱33.33, then ₱146.67 | ₱85.00, ₱28.33, ₱124.67 | ₱15.00, ₱5.00, ₱22.00 | Earned ₱2,738.00 → ₱2,653.00 → ₱2,624.67 → ₱2,500.00 |
+| `demo-booking-5`, cash, ₱180.00 | ₱50.00, then ₱50.01, then ₱79.99 | ₱42.50, ₱42.51, ₱67.99 | ₱7.50, ₱7.50, ₱12.00 | Load ₱773.00 → ₱780.50 → ₱788.00 → ₱800.00 |
+
+- If a reversal changes no balance, such as ₱0.01 of a cash trip, no ledger entry is written. The reversal and its event
+  still carry the exact amounts.
+- **A negative Earned Payout Balance** is possible only through a reversal. The wallet then shows the negative amount and
+  **Payouts blocked**. Later earned credits first reduce it, and the prepaid load is never used for it. Payouts are not built,
+  so nothing yet takes earned money out, and no reversal can lead there in this demo: one never takes more than its settlement added.
+- A reason and an issue reference are required. The reference can be used once per driver, in corrections and reversals
+  together, and each partial reversal needs its own.
+- Double clicks and retries are recorded once. If another reversal or correction of the driver was recorded since the screen
+  was loaded, the administrator has to look at it and confirm again. If the computer's clock shows a time before the
+  settlement or its last reversal, the reversal is refused.
+- The reversal, its ledger entry, the new balance and one queued `trip.settlement.reversed` event for Team 5 are saved in one
+  transaction. This event type is **provisional, awaiting Team 5 contract approval**, exists in mock mode only and is never
+  sent. It leaves out the reason, the issue reference and the request ID.
+- **Remaining risk.** The same mistake can still be put right twice under two different references. The app cannot know that
+  they mean one mistake, and does not compare amounts. It shows the other corrections and reversals of the driver beside
+  both forms, so the administrator has to check them.
 
 **Payment events** are checked field by field. An unknown booking, a trip that is not completed, another payment
 method, or an amount that differs from the fare is refused and nothing is saved. Repeating an event changes
@@ -163,7 +206,15 @@ nothing; using its key or payment reference with other content is refused.
 event was recorded; the same moment is allowed. If the computer's clock went back, settling is refused until it is
 right. Saved records that break this order are reported as damaged and are never corrected.
 
-**What cannot change.** Ledger entries, payment events, settlements, queued events, top-ups and corrections are only ever added. Once
+**Order of the ledger and the events.** Entries and events count in the order in which they are stored, not by their times,
+which can be equal. An opening balance has to be the first entry of its driver and balance; drivers without one start at zero.
+The entry of a reversal has to stand after the entry that it reverses: the credit of a digital trip, or the
+commission debit of a cash trip. The entry of a correction has to stand after the entry of its top-up. Among the events,
+`trip.settlement.posted` has to stand after the payment event that it was settled with (`payment.confirmed` or
+`payment.cash_collected`), and `trip.settlement.reversed` after the `trip.settlement.posted` that it refers to. Saved records that
+break this are reported as damaged too, also if every amount and balance adds up, and are never sorted.
+
+**What cannot change.** Ledger entries, payment events, settlements, queued events, top-ups, corrections and reversals are only ever added. Once
 a booking has a trip, its fare, currency, payment method, service type and payment confirmation are fixed, and so
 are the trip's ID, booking, driver, vehicle, assignment time, rate and, once set, completion time. A completed,
 cancelled or no-show trip keeps its status. Records that do not agree with each other are refused as damaged.
@@ -172,14 +223,13 @@ cancelled or no-show trip keeps its status. Records that do not agree with each 
 |---|---|
 | Quoted fare | The booking's quote, where a booking is linked. Used as the fare when the trip is settled |
 | Collected payment | None. A simulated event and the mock confirmation on `demo-booking-10` are not payments |
-| Driver share, platform fee, settled earnings | Simulated, from settled trips only |
+| Driver share, platform fee, settled earnings | Simulated, from settled trips only. The wallet shows the original, the reversed and the net driver share |
 
 **Missing:** real cash collection and payment confirmation, meter readings, fare adjustments, real top-up payments,
-adjustments without a top-up, refunds, reversals, payouts, and delivery of the queued events.
+adjustments without a top-up, passenger refunds, reversing a reversal, payouts, and delivery of the queued events.
 
-**Team 5 dependencies** (not connected): delivery of `trip.settlement.posted`, which stays queued here, the contract for
-`wallet.adjustment.posted`, `driver.payout.requested`,
-the acknowledgement format, the payout process and reconciliation. See
+**Team 5 dependencies** (not connected): delivery of `trip.settlement.posted`, which stays queued here, the contracts for
+`wallet.adjustment.posted` and `trip.settlement.reversed`, `driver.payout.requested`, the acknowledgement format, the payout process and reconciliation. See
 [docs/integration-architecture.md](docs/integration-architecture.md).
 
 ### Dashboard figures (mock mode)
@@ -203,8 +253,8 @@ Team 10. There is no cash conversion.
 ### Demo records
 
 Drivers, vehicles, bookings, trips, trip events, wallets, ledger entries, share rates, payment events,
-settlements, top-ups and corrections are one document with `schemaVersion` 6, in this browser's IndexedDB (database `hirna.demo`,
-opened at database version 4, store `documents`, key `records`). Do
+settlements, top-ups, corrections and reversals are one document with `schemaVersion` 7, in this browser's IndexedDB (database `hirna.demo`,
+opened at database version 5, store `documents`, key `records`). Do
 not enter real personal or vehicle data: anyone using the browser can read and edit it. Only the demo sign-in
 and the idle timer use localStorage.
 
@@ -217,18 +267,19 @@ and the idle timer use localStorage.
 - Seed records are written only when there are none. Their dates are set on that day.
 - **Version 1 and 2 data** was kept in localStorage under `hirna.demo.records`. It is upgraded on first use and
   **never changed or removed there**.
-- **Version 3, 4 and 5 data** is upgraded in place on first use. Empty lists are added, for events and settlements
-  (version 3), for top-ups (3 and 4) and for corrections (all three), and no record changes.
-- Every upgrade saves an exact copy of the old text (`records.v1-1`, and so on up to `records.v5-1`) and the new
+- **Version 3 to 6 data** is upgraded in place on first use. Empty lists are added, for events and settlements
+  (version 3), for top-ups (3 and 4), for corrections (3 to 5) and for reversals (all four), and no record changes. Data that
+  already has a list its version did not have is reported as damaged.
+- Every upgrade saves an exact copy of the old text (`records.v1-1`, and so on up to `records.v6-1`) and the new
   records in one transaction, so there is never one without the other. A failed upgrade changes nothing and is
-  tried again on next use. No booking link, time, reading, event, rate, settlement, top-up or correction is invented for existing
+  tried again on next use. No booking link, time, reading, event, rate, settlement, top-up, correction or reversal is invented for existing
   trips. Six starting bookings are added to version 1 data, and the mock-confirmed booking to data without it.
-- **Older builds.** A build that saved version 3, 4 or 5 asks for a lower database version, so the browser refuses it: it
-  can neither read, change nor reset version 6 data. It reports newer data, or that the browser does not allow access
+- **Older builds.** A build that saved version 3 to 6 asks for a lower database version, so the browser refuses it: it
+  can neither read, change nor reset version 7 data. It reports newer data, or that the browser does not allow access
   to the database; use the current build. Builds from before version 3 still use their own copy in localStorage, and
   changes made there do not reach this data.
 - **Reset demo data** (administrator; Driver Information, Fleet Management or Dispatch) replaces all of the
-  above, including wallets, ledger, rates, payment events, settlements, top-ups and corrections. The previous document is kept as `records.reset-1`, `-2` and so
+  above, including wallets, ledger, rates, payment events, settlements, top-ups, corrections and reversals. The previous document is kept as `records.reset-1`, `-2` and so
   on. If that copy cannot be saved, nothing is reset. Backups are never replaced, and there is no restore screen.
 - Damaged data is reported and left alone until the administrator resets it. **Data from a newer version is
   reported and can be neither changed nor reset.**
@@ -241,7 +292,7 @@ Applied to navigation, routes, screens and repositories (not security):
 
 | Role | Drivers | Vehicles | Dispatch | Wallet |
 |---|---|---|---|---|
-| Fleet Administrator | Everything | Everything | Everything, and reset | Balances, share rates, payment events, settlement, top-ups and corrections |
+| Fleet Administrator | Everything | Everything | Everything, and reset | Balances, share rates, payment events, settlement, reversals, top-ups and corrections |
 | Operational Dispatcher | Read-only operational view with mobile number | Read-only operational view | Assign, change status, cancel, no-show, complete | None |
 | Fleet Auditor | Read-only, no contact details | Read-only, plus document status and expiry, maintenance and odometer history | Read-only, restricted (below) | None |
 | Store Keeper | None | Identification, status, odometer and service history only | None, including dashboard figures | None |
@@ -270,7 +321,9 @@ the hosted project. See [docs/database-contracts.md](docs/database-contracts.md)
 | Wallet amounts and rates | Whole centavos and basis points (8500 = 85%) | `numeric` pesos, and the share as a fraction (0.8500) |
 | Top-up | Recorded by the administrator in its own list, with a reference that is unique per driver | Only the ledger type `top_up` exists; no function writes it |
 | Correction of a top-up | `correction_credit` or `correction_debit`, in its own list, with limits, an issue reference and a provisional Team 5 event | Only a general ledger type `adjustment` exists; no function writes it, and there is no table or event for it |
-| Ledger | `opening_balance`, `top_up`, `correction_credit`, `correction_debit`, `trip_credit` and `cash_commission_debit`, with a direction; no entry of zero | No opening balance type; the transaction type implies the direction |
+| Reversal of a settlement | `settlement_reversal_debit` or `commission_restoration_credit`, in its own list, partial or full, with an issue reference and a provisional Team 5 event | No table, ledger type, function or event. The unique index on trip, wallet and type (000008) would also refuse a second partial reversal of a trip |
+| Earned payout below zero | Possible through a reversal only; payouts are then blocked | Refused by the checks on the wallet and ledger amounts |
+| Ledger | `opening_balance`, `top_up`, `correction_credit`, `correction_debit`, `trip_credit`, `cash_commission_debit`, `settlement_reversal_debit` and `commission_restoration_credit`, with a direction; no entry of zero | No opening balance type; the transaction type implies the direction |
 | Settlement | A separate action by the administrator | Attempted by the database when a trip is completed or paid |
 | Cash payment | Provisional `payment.cash_collected` event | Collection recorded by Team 9 staff |
 | Fare of a metered or adjusted trip | Cannot be settled | Verified meter reading, or an audited adjustment |
@@ -286,8 +339,8 @@ the hosted project. See [docs/database-contracts.md](docs/database-contracts.md)
 ### Not implemented
 
 - Reassigning a trip, or cancelling a booking that has no trip.
-- Real cash collection, meter readings, fare adjustment, top-up payments, adjustments without a top-up, refunds,
-  reversals and payouts. Settlement, earnings, top-ups and their corrections are simulated (above).
+- Real cash collection, meter readings, fare adjustment, top-up payments, adjustments without a top-up, passenger
+  refunds, reversing a reversal, and payouts. Settlement, reversals, earnings, top-ups and their corrections are simulated (above).
 - Real payment confirmation, delivery of queued events, and any call to Team 5, Team 6 or Team 10.
 - GPS, maps and realtime updates.
 - Activity log entries for dispatch actions, and trip lists on driver and vehicle profiles.
@@ -350,7 +403,7 @@ npm run build
 ```
 
 `node tests/browser/tabs.mjs` checks the demo records in two real tabs of an installed browser: simultaneous
-changes, settlements, top-ups and corrections, upgrades, older clients and storage failures. It is not part of `npm test`, runs in mock mode with a new browser
+changes, settlements, reversals, top-ups and corrections, upgrades, older clients and storage failures. It is not part of `npm test`, runs in mock mode with a new browser
 profile and reaches localhost only. Set `BROWSER_EXE` to use another Chromium browser than Edge.
 
 `npm run test:live` reads `.env` and contacts the hosted project. Do not run it without approval.

@@ -43,6 +43,7 @@ Never send driver documents or wallet account numbers.
 |---|---|---|---|
 | Out | `trip.settlement.posted` | Trip and booking references, gross fare, driver share, platform fee, method, wallet ledger reference, settlement time | **Queued** by settlement; no worker. The current live function's message lacks the ledger reference and time; 000008 includes them. Also queued by the mock, marked `simulated` |
 | Out | `wallet.adjustment.posted` | In the demo: correction, original top-up and its amount, direction, amount, net and effective amount, driver and wallet ledger reference | **Provisional, not in the contract.** Mock mode only, queued and never sent; awaiting Team 5 contract approval |
+| Out | `trip.settlement.reversed` | In the demo: reversal, settlement and its event, trip and booking references, driver, method, original amounts, amounts of this reversal and of all so far, wallet effect and ledger references, time | **Provisional, not in the contract.** Mock mode only, queued and never sent; awaiting Team 5 contract approval |
 | Out | `driver.payout.requested` | Driver reference, amount, currency, payout token (never raw credentials), idempotency key | **Not built** |
 | In | Acknowledgement | Our reference, their reference, status | **Not built** |
 
@@ -63,12 +64,17 @@ The demo app creates these messages in the browser, keeps them in its local demo
 not an integration, and no partner has approved its details:
 
 - It has `payment.confirmed` and the provisional `payment.cash_collected` as received messages, and
-  `trip.settlement.posted` and the provisional `wallet.adjustment.posted` as queued ones with 0 delivery attempts.
+  `trip.settlement.posted` and the provisional `wallet.adjustment.posted` and `trip.settlement.reversed` as queued ones
+  with 0 delivery attempts.
 - A top-up creates no message. Team 5 is not told of it.
 - A correction of a top-up creates one `wallet.adjustment.posted`. Because Team 5 does not know the top-up, the message
   describes it and has `original_notified_to_team5: false`. It leaves out the typed reason and issue reference. Whether
   Team 5 wants this message, or top-ups as well, is still to be agreed.
-- Every message carries `simulated: true`. The cash and adjustment events are also marked `provisional: true`.
+- A reversal of all or part of a settlement creates one `trip.settlement.reversed`, which names the settlement message it
+  belongs to. `driver_share_effect` is `debited` for a digital trip and `informational` for a cash trip, where only the
+  platform fee returns to the prepaid load. It leaves out the typed reason, the issue reference and the request ID. It is no
+  refund request: no passenger is refunded and no message for Team 10 exists.
+- Every message carries `simulated: true`. The cash, adjustment and reversal events are also marked `provisional: true`.
 - Booking and payment references are made up (`DEMO-T10-…`, `DEMO-PAY-…`, `DEMO-CASH-…`).
 - Amounts are whole centavos. The unit for real messages is still to be agreed.
 
@@ -103,7 +109,7 @@ integration is off and messages stay queued.
 |---|---|
 | All | Contact, authentication method, endpoints, credentials exchange, schema versions, error and retry behaviour, test environment |
 | 10 | Booking payloads; whether `payment.cash_collected` exists, and who records cash; amount unit; when payment is final; refunds and cancellation after payment; hiding digital methods while paused; how they receive the final fare |
-| 5 | Settlement payload fields; acknowledgement format; payout process; reconciliation |
+| 5 | Settlement payload fields; whether and how corrected top-ups and reversed settlements are reported; acknowledgement format; payout process; reconciliation |
 | 6 | Reorder payload; supplier identifiers (theirs against ours); acknowledgement and status values |
 
 Until Team 10 confirmation works end to end, digital bookings stay held (migration 000011).

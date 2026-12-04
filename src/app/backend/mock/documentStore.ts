@@ -8,7 +8,7 @@ const DATABASE = 'hirna.demo'
  * Raised together with a records version that older builds must not touch. The browser refuses a database to any
  * build that asks for a lower version, so such a build can neither read, change nor reset the newer records.
  */
-const DATABASE_VERSION = 4
+const DATABASE_VERSION = 5
 const STORE = 'documents'
 /**
  * How long opening may take. It normally takes milliseconds. Only another tab that was suspended or is busy, and so

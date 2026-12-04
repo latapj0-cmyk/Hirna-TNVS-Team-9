@@ -6,7 +6,7 @@ import { paymentState } from '../../../features/dispatch/rules.ts'
 import type { Booking, Trip } from '../../../features/dispatch/types.ts'
 import { balanceOf, fareCentavos, isShareBps, isWhole, LEDGER_TYPES, SETTLEMENT_STATES, splitFare } from '../../../features/wallet/rules.ts'
 import type {
-  AdjustmentEvent, IntegrationEvent, PaymentEvent, SentPaymentEvent, SettlementAmounts, SettlementEvent, SettlementState, TripSettlement, WalletTransaction,
+  AdjustmentEvent, IntegrationEvent, PaymentEvent, ReversalEvent, SentPaymentEvent, SettlementAmounts, SettlementEvent, SettlementState, TripSettlement, WalletTransaction,
 } from '../../../features/wallet/types.ts'
 import { RecordsError } from '../../../lib/records.ts'
 import { MOCK_CONFIRMED_BOOKING_ID, type DemoRecords } from './seed.ts'
@@ -25,6 +25,15 @@ export const isTime = (value: unknown): value is string => {
   return !Number.isNaN(time) && new Date(time).toISOString() === value
 }
 export const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+/**
+ * True if the item with the ID `originalId` is in the list and stands before `item`. The order of the ledger and of the queue
+ * is the order in which they are stored: both are only added to at the end, and balances are added up that way, while times can
+ * be equal. It is checked and never put right. Expects IDs that are unique, as `isDemoRecords` requires of both lists.
+ */
+export const follows = <T extends { id: string }>(list: readonly T[], item: T, originalId: string | null): boolean => {
+  const original = list.findIndex((candidate) => candidate.id === originalId)
+  return original !== -1 && original < list.indexOf(item)
+}
 
 /** Fictional. No Team 10 reference exists in this demo. */
 export const externalBookingId = (bookingId: string) => `DEMO-T10-${bookingId}`
@@ -54,6 +63,11 @@ function termsOf(trip: Trip, bookings: readonly Booking[]): Terms | 'not_complet
 const isPaymentEvent = (event: IntegrationEvent): event is PaymentEvent => event.direction === 'inbound'
 /** The outbound events that belong to corrections. `correctionsAgree` checks them. */
 export const isAdjustmentEvent = (event: IntegrationEvent): event is AdjustmentEvent => event.event_type === 'wallet.adjustment.posted'
+/** The outbound events that belong to reversals. `reversalsAgree` checks them. */
+export const isReversalEvent = (event: IntegrationEvent): event is ReversalEvent => event.event_type === 'trip.settlement.reversed'
+/** The Team 5 event that was queued with a settlement. */
+export const settlementEventOf = (settlement: TripSettlement, events: readonly IntegrationEvent[]): SettlementEvent | undefined =>
+  events.filter((event): event is SettlementEvent => event.event_type === 'trip.settlement.posted').find((event) => event.id === settlement.outbox_event_id)
 const paymentEventOf = (bookingId: string, records: DemoRecords): PaymentEvent | undefined =>
   records.integrationEvents.filter(isPaymentEvent).find((event) => event.payload.external_booking_id === externalBookingId(bookingId))
 
@@ -76,12 +90,11 @@ export function settlementStatus(trip: Trip, records: DemoRecords): SettlementSt
   const balance = wallet ? balanceOf(wallet, amounts.wallet_kind) : 0
   const settled = records.tripSettlements.find((settlement) => settlement.trip_id === trip.id) ?? null
   const event = paymentEventOf(booking.id, records) ?? null
-  const outbox = records.integrationEvents.find((candidate) => candidate.id === settled?.outbox_event_id)
   return {
     state: settled ? 'settled' : !event ? 'awaiting_payment'
       : amounts.direction === 'debit' && balance < amounts.change_centavos ? 'insufficient_prepaid_load' : 'ready_to_settle',
     amounts, balance_centavos: balance, payment_event: event, settled,
-    outbox_event: outbox?.event_type === 'trip.settlement.posted' ? outbox : null,
+    outbox_event: (settled && settlementEventOf(settled, records.integrationEvents)) ?? null,
   }
 }
 
@@ -273,13 +286,44 @@ function isSavedPaymentEvent(event: PaymentEvent, records: DemoRecords): boolean
 }
 
 /**
- * Every payment event fits its booking, and every settlement has exactly the ledger entry and outbox event that its
- * trip, booking, saved rate and payment event give. No trip entry or event is left over. Balances are checked by
- * `ledgerAgrees`, the entries of top-ups by `topUpsAgree`, and the entries and events of corrections by
- * `correctionsAgree`.
+ * True if the settlement, its ledger entry and its outbox event are exactly what its trip, booking, saved rate and payment
+ * event give, and the outbox event stands after that payment event in the stored queue. The payment event is the one of the
+ * booking, of which `settlementsAgree` allows one, and `isSavedPaymentEvent` checks that its type fits the payment method. A
+ * settlement without a ledger entry agrees only if there was nothing to credit or deduct.
+ */
+function settlementAgrees(settlement: TripSettlement, records: DemoRecords): boolean {
+  const trip = records.trips.find((candidate) => candidate.id === settlement.trip_id)
+  const terms = trip && termsOf(trip, records.bookings)
+  if (!trip || !terms || typeof terms === 'string' || !isTime(settlement.settled_at)) return false
+  const event = paymentEventOf(terms.booking.id, records)
+  if (!event || isTooEarly(settlement.settled_at, event)) return false
+  const expected = settlementRecords(trip, terms, event, settlement.settled_at)
+  const saved = records.walletTransactions.find((entry) => entry.id === expected.entry?.id)
+  const outbox = records.integrationEvents.find((candidate) => candidate.id === expected.outbox.id)
+  return same(settlement, expected.settlement) && outbox !== undefined && same(outbox, expected.outbox)
+    && follows(records.integrationEvents, outbox, settlement.payment_event_id)
+    && (expected.entry === null ? saved === undefined : saved !== undefined
+      && same(saved, { ...expected.entry, balance_after_centavos: saved.balance_after_centavos, description: saved.description }))
+}
+
+/**
+ * The Team 5 event of a settlement that can be relied on, or null. A settlement record is not enough: its trip, booking,
+ * driver, payment event, ledger entry and Team 5 event must all be there and agree. Saved records that fail this are refused
+ * as damaged before anything is asked, so this is a second check, at the moment a reversal is written.
+ */
+export function verifiedSettlement(settlement: TripSettlement, records: DemoRecords): SettlementEvent | null {
+  const event = paymentEventOf(settlement.booking_id, records)
+  if (!event || !isSavedPaymentEvent(event, records) || !records.drivers.some((driver) => driver.id === settlement.driver_id) || !settlementAgrees(settlement, records)) return null
+  return settlementEventOf(settlement, records.integrationEvents) ?? null
+}
+
+/**
+ * Every payment event fits its booking, and every settlement agrees with the records it came from. No trip entry or event
+ * is left over. Balances are checked by `ledgerAgrees`, the entries of top-ups by `topUpsAgree`, and the entries and events
+ * of corrections and reversals by `correctionsAgree` and `reversalsAgree`.
  */
 export function settlementsAgree(records: DemoRecords): boolean {
-  const { integrationEvents: events, tripSettlements: settlements, trips, walletTransactions } = records
+  const { integrationEvents: events, tripSettlements: settlements, walletTransactions } = records
   if (!events.every(isObject) || !settlements.every(isObject)) return false
   const received = events.filter(isPaymentEvent)
   const ledger = walletTransactions.filter((entry) => LEDGER_TYPES[entry.transaction_type].owner === 'settlement')
@@ -287,18 +331,7 @@ export function settlementsAgree(records: DemoRecords): boolean {
     && received.every((event) => isSavedPaymentEvent(event, records))
     && unique(received.map((event) => event.payload.external_booking_id)) && unique(received.map((event) => event.payload.payment_reference))
     && unique(settlements.map((settlement) => settlement.trip_id))
-    && events.length - received.length - events.filter(isAdjustmentEvent).length === settlements.length
+    && events.length - received.length - events.filter(isAdjustmentEvent).length - events.filter(isReversalEvent).length === settlements.length
     && ledger.length === settlements.filter((settlement) => settlement.wallet_transaction_id !== null).length
-    && settlements.every((settlement) => {
-      const trip = trips.find((candidate) => candidate.id === settlement.trip_id)
-      const terms = trip && termsOf(trip, records.bookings)
-      if (!trip || !terms || typeof terms === 'string' || !isTime(settlement.settled_at)) return false
-      const event = paymentEventOf(terms.booking.id, records)
-      if (!event || isTooEarly(settlement.settled_at, event)) return false
-      const expected = settlementRecords(trip, terms, event, settlement.settled_at)
-      const saved = ledger.find((entry) => entry.id === expected.entry?.id)
-      return same(settlement, expected.settlement) && same(events.find((candidate) => candidate.id === expected.outbox.id), expected.outbox)
-        && (expected.entry === null ? saved === undefined : saved !== undefined
-          && same(saved, { ...expected.entry, balance_after_centavos: saved.balance_after_centavos, description: saved.description }))
-    })
+    && settlements.every((settlement) => settlementAgrees(settlement, records))
 }

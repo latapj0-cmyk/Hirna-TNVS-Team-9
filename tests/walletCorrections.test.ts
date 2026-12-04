@@ -4,14 +4,15 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { correctionsAgree, postCorrection } from '../src/app/backend/mock/corrections.ts'
 import { createRecords } from '../src/app/backend/mock/repositories.ts'
+import { reversalsAgree } from '../src/app/backend/mock/reversals.ts'
 import { seedRecords, type DemoRecords } from '../src/app/backend/mock/seed.ts'
-import { isAdjustmentEvent } from '../src/app/backend/mock/settlement.ts'
+import { isAdjustmentEvent, settlementsAgree } from '../src/app/backend/mock/settlement.ts'
 import { createRecordsStore, isDemoRecords, permanent, RECORDS_KEY } from '../src/app/backend/mock/storage.ts'
 import { postTopUp, topUpsAgree } from '../src/app/backend/mock/topUps.ts'
 import { correctionLimits, correctionRefusal, formatNet, ledgerAgrees, netCorrection } from '../src/features/wallet/rules.ts'
-import type { CorrectionRequest } from '../src/features/wallet/types.ts'
+import type { CorrectionRequest, WalletTransaction } from '../src/features/wallet/types.ts'
 import { newRequestId, RecordsError } from '../src/lib/records.ts'
-import { correction, driverInput, memory, NOW, refuses, setup, topUp } from './support/records.ts'
+import { at, correction, driverInput, memory, moveEntry, NOW, refuses, replay, setup, staysDamaged, topUp } from './support/records.ts'
 
 type App = ReturnType<typeof setup>
 const DRIVER = 'demo-driver-2' // ₱2,500.00 earned and ₱800.00 load
@@ -131,7 +132,7 @@ test('limits come from the saved records only: totals, limits or a history that 
   const [original] = records.walletTopUps
   postTopUp(plain, topUp({ ...original, seen_top_ups: 0 }), NOW)
   records.walletCorrections.forEach(({ request_id, top_up_id, direction, amount_centavos, issue_reference, reason }, seen_corrections) => {
-    postCorrection(plain, { request_id, top_up_id, direction, amount_centavos, issue_reference, reason, seen_corrections }, NOW)
+    postCorrection(plain, { request_id, top_up_id, direction, amount_centavos, issue_reference, reason, seen_corrections, seen_reversals: 0 }, NOW)
   })
   assert.deepEqual(records, plain)
   assert.deepEqual([loadOf(records), net(records, app.id)], [80_000, -100_000])
@@ -169,7 +170,7 @@ test('saved corrections are added up again one by one: one step above the limit 
     assert.deepEqual([correctionsAgree(records), isDemoRecords(records)], [allowed, allowed], `${second}`)
     // The same through the app: such a document is neither shown nor changed, and nothing can write one.
     const app = setup()
-    app.saved.set(RECORDS_KEY, JSON.stringify({ schemaVersion: 6, data: records }))
+    app.saved.set(RECORDS_KEY, JSON.stringify({ schemaVersion: 7, data: records }))
     if (allowed) assert.equal((await app.wallet.getTopUps()).top_ups[0].net_correction_centavos, second)
     else {
       await assert.rejects(app.wallet.getTopUps(), refuses('corrupt'))
@@ -576,6 +577,136 @@ test('limits, issue references, request IDs and times are each checked on their 
   for (const at of ['2099-01-01', 'later']) assert.equal(changed((r) => { date(r, 3, at) }), false, at)
   const renamed = (id: string) => { const records = build(rows); return JSON.parse(JSON.stringify(records).replaceAll(records.walletCorrections[3].request_id, id)) as DemoRecords }
   assert.deepEqual([renamed(newRequestId()), renamed('x')].map(correctionsAgree), [true, false])
+})
+
+/** Everything but the corrections agrees, so only their check can refuse. */
+const othersAgree = (r: DemoRecords) => ledgerAgrees(r.driverWallets, r.walletTransactions) && topUpsAgree(r) && settlementsAgree(r) && reversalsAgree(r)
+
+test('an entry of a correction comes after the entry of its top-up, by position: anywhere earlier is damaged, also with exact balances and later times', async () => {
+  // One top-up only: the entries of several top-ups, and of several corrections, also have to keep the order of their records,
+  // which would refuse some of these by itself.
+  for (const direction of ['debit', 'credit'] as const) {
+    const backing = memory()
+    let minute = 0
+    const clock = () => new Date(NOW.getTime() + (minute += 1) * 60_000) // a later time at every step
+    const app = { ...createRecords(createRecordsStore(backing.documents, backing.store, clock), () => 'administrator', clock), ...backing }
+    const { top_up_id: id } = await app.wallet.recordTopUp(topUp({ driver_id: DRIVER, amount_centavos: 100_000 }))
+    await app.wallet.recordCorrection(correction(id, { direction, amount_centavos: 30_000 }))
+    assert.ok(isDemoRecords(stored(app)), `${direction}: one partial correction, as recorded`)
+    await app.wallet.recordCorrection(correction(id, { direction, amount_centavos: 20_000, issue_reference: 'A-2', seen_corrections: 1 }))
+    const valid = stored(app)
+    assert.ok(isDemoRecords(valid), `${direction}: two partial corrections, as recorded`)
+    const original = valid.walletTopUps[0].wallet_transaction_id
+    const [first, second] = valid.walletCorrections.map((row) => row.wallet_transaction_id)
+    const opening = valid.walletTransactions.findLast((row) => row.driver_id === DRIVER && row.wallet_kind === 'prepaid_load' && row.transaction_type === 'opening_balance')!.id
+    const early: Record<string, (r: DemoRecords) => void> = {
+      'directly before the top-up': (r) => moveEntry(r, first, (rest) => at(rest, original)),
+      'directly after the opening balance': (r) => moveEntry(r, first, (rest) => at(rest, opening) + 1),
+      'both directly after the opening balance': (r) => { moveEntry(r, second, (rest) => at(rest, opening) + 1); moveEntry(r, first, (rest) => at(rest, opening) + 1) },
+      'the top-up moved to the end': (r) => moveEntry(r, original, (rest) => rest.length),
+      'the top-up moved between the two': (r) => moveEntry(r, original, (rest) => at(rest, first) + 1),
+    }
+    for (const [name, change] of Object.entries(early)) {
+      const records = structuredClone(valid)
+      change(records)
+      const label = `${direction}: ${name}`
+      // Records, amounts, times, balances and the order of the corrections themselves all agree. The position is what is wrong.
+      assert.ok(othersAgree(records) && records.walletTransactions.every((row) => row.balance_after_centavos >= 0), label)
+      assert.equal(correctionsAgree(records), false, label)
+      await staysDamaged(records, label)
+      // Nor can any code save it over good records.
+      const saved = app.saved.get(RECORDS_KEY)
+      await assert.rejects(createRecordsStore(app.documents, app.store, clock).update(change), refuses('blocked'), label)
+      assert.equal(app.saved.get(RECORDS_KEY), saved, label)
+    }
+  }
+})
+
+test('partial and full corrections in the order they were recorded stay valid, with the top-up of another driver between them', async () => {
+  const app = await topped()
+  await app.wallet.recordCorrection(correction(app.id, { amount_centavos: 40_000 }))
+  const { top_up_id: other } = await app.wallet.recordTopUp(topUp({ driver_id: 'demo-driver-6' }))
+  await app.wallet.recordCorrection(correction(app.id, { amount_centavos: 60_000, issue_reference: 'A-2', seen_corrections: 1 }))
+  await app.wallet.recordCorrection(correction(other, { direction: 'credit', amount_centavos: 50_000 }))
+  const records = stored(app)
+  assert.deepEqual([isDemoRecords(records), net(records, app.id), net(records, other), loadOf(records)], [true, -100_000, 50_000, 80_000])
+  assert.equal((await app.open().wallet.getOverview()).ledger.length, records.walletTransactions.length)
+  // An entry of another top-up standing before is not enough.
+  moveEntry(records, records.walletTopUps[1].wallet_transaction_id, (rest) => rest.length)
+  assert.deepEqual([othersAgree(records), correctionsAgree(records)], [true, false])
+})
+
+test('a change that adds a top-up and its correction, but their entries the wrong way round, is not saved', async () => {
+  // Only added entries, so `permanent` has nothing to say here: the position has to be refused by itself.
+  for (const direction of ['debit', 'credit'] as const) {
+    const app = await topped()
+    const text = app.saved.get(RECORDS_KEY)
+    const store = createRecordsStore(app.documents, app.store, () => NOW)
+    const both = (swap: boolean) => (records: DemoRecords) => {
+      const before = structuredClone(records)
+      const { top_up_id: id } = postTopUp(records, topUp({ driver_id: DRIVER, seen_top_ups: 1 }), NOW)
+      postCorrection(records, correction(id, { direction }), NOW)
+      if (swap) moveEntry(records, records.walletTransactions.at(-1)!.id, (rest) => rest.length - 1)
+      assert.equal(permanent(records, before), permanent(before))
+    }
+    await assert.rejects(store.update(both(true)), refuses('blocked'), direction)
+    assert.equal(app.saved.get(RECORDS_KEY), text)
+    await store.update(both(false))
+    assert.equal(stored(app).walletCorrections.length, 1)
+  }
+})
+
+test('an entry of a correction, and the entry of its top-up, are each there once and belong together', async () => {
+  const valid = withCorrections() // two of the first top-up of the driver, one of the second, and one of another driver
+  const [own, second, another] = valid.walletTopUps.map((row) => row.wallet_transaction_id)
+  const entry = (r: DemoRecords, id: string) => r.walletTransactions.find((row) => row.id === id)!
+  const book = (r: DemoRecords, row: WalletTransaction, sign: 1 | -1) => {
+    r.driverWallets.find((wallet) => wallet.driver_id === row.driver_id)!.prepaid_load_centavos += sign * (row.direction === 'credit' ? row.amount_centavos : -row.amount_centavos)
+    replay(r)
+  }
+  const remove = (r: DemoRecords, id: string) => book(r, r.walletTransactions.splice(at(r.walletTransactions, id), 1)[0], -1)
+  const add = (r: DemoRecords, row: WalletTransaction) => { r.walletTransactions.push(row); book(r, row, 1) }
+  const firstEntry = valid.walletCorrections[0].wallet_transaction_id
+  // Top-ups and settlements are right here, so only the check of the corrections can refuse these.
+  const mismatched: Record<string, (r: DemoRecords) => unknown> = {
+    'the entry of another top-up of the driver': (r) => { r.walletCorrections[0].original_wallet_transaction_id = second },
+    'the entry of a top-up of another driver': (r) => { r.walletCorrections[0].original_wallet_transaction_id = another },
+    'another top-up and its entry': (r) => Object.assign(r.walletCorrections[0], { top_up_id: r.walletTopUps[1].id, original_wallet_transaction_id: second }),
+    'an entry that does not exist': (r) => { r.walletCorrections[0].original_wallet_transaction_id = 'ledger-x' },
+    'the entry of the correction itself': (r) => { r.walletCorrections[0].original_wallet_transaction_id = firstEntry },
+    'no entry': (r) => { r.walletCorrections[0].original_wallet_transaction_id = null as never },
+    'two corrections with one entry': (r) => { r.walletCorrections[1].wallet_transaction_id = firstEntry },
+    'entries of two corrections exchanged': (r) => {
+      const [a, b] = r.walletCorrections
+      ;[a.wallet_transaction_id, b.wallet_transaction_id] = [b.wallet_transaction_id, a.wallet_transaction_id]
+    },
+    'entry of a correction missing': (r) => remove(r, valid.walletCorrections[2].wallet_transaction_id),
+    'entry of a correction twice, other ID': (r) => add(r, { ...entry(r, firstEntry), id: 'ledger-x' }),
+  }
+  for (const [name, change] of Object.entries(mismatched)) {
+    const records = structuredClone(valid)
+    change(records)
+    assert.deepEqual([othersAgree(records), correctionsAgree(records)], [true, false], name)
+    await staysDamaged(records, name)
+  }
+  const broken: Record<string, (r: DemoRecords) => unknown> = {
+    'entry of the top-up missing': (r) => remove(r, own),
+    'entry of the top-up twice, same ID': (r) => add(r, { ...entry(r, own) }),
+    'entry of the top-up twice, other ID': (r) => add(r, { ...entry(r, own), id: 'ledger-x' }),
+    'entry of a correction twice, same ID': (r) => add(r, { ...entry(r, firstEntry) }),
+  }
+  for (const [name, change] of Object.entries(broken)) {
+    const records = structuredClone(valid)
+    change(records)
+    assert.ok(ledgerAgrees(records.driverWallets, records.walletTransactions), name) // the balances are right, so they cannot be the reason
+    await staysDamaged(records, name)
+  }
+  // The check of the corrections finds a missing entry of the top-up by itself too.
+  for (const id of [own, another]) {
+    const records = structuredClone(valid)
+    remove(records, id)
+    assert.equal(correctionsAgree(records), false)
+  }
 })
 
 test('no code can change, remove, reorder or replace a saved correction or the top-up it corrects, even consistently', async () => {

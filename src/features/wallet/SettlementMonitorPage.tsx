@@ -14,7 +14,8 @@ import { route } from '../dispatch/labels.ts'
 import { useSelection } from '../dispatch/useSelection.ts'
 import { Details, FormError, LinkButton, LoadState } from '../records/shared.tsx'
 import { WalletHeader } from './parts.tsx'
-import { formatCentavos, formatEntry, formatShare, SETTLEMENT_STATES, WALLET_KIND_LABELS } from './rules.ts'
+import { ReversalCard, type ReversalDraft } from './ReversalCard.tsx'
+import { formatCentavos, formatEntry, formatShare, reversalState, reversedSoFar, SETTLEMENT_STATES, WALLET_KIND_LABELS } from './rules.ts'
 import type { CompletedTripSettlement, SettlementAmounts } from './types.ts'
 
 const COLUMNS = ['Completed', 'Driver', 'Method', 'Quoted fare', 'Settlement', 'Information']
@@ -28,10 +29,19 @@ function paymentRecord({ payment_record, payment_method }: CompletedTripSettleme
   return payment_method === 'cash' ? 'No actual cash collection is recorded.' : 'No payment confirmation is recorded.'
 }
 
+const reversalOf = ({ settled, reversals }: CompletedTripSettlement) => settled && reversalState(settled.gross_fare_centavos, reversedSoFar(reversals).gross)
+
+/** A reversed trip always has its booking link. */
+const information = (trip: CompletedTripSettlement): string =>
+  trip.missing.includes('Booking link') ? 'No booking link' : reversalOf(trip)?.label ?? 'Booking linked'
+const INFORMATION_TONES: Record<string, 'warn' | 'bad' | undefined> = { 'No booking link': 'bad', 'Partly reversed': 'warn', 'Fully reversed': 'bad' }
+
 export function SettlementMonitorPage() {
   const repository = useBackend().records?.wallet
   const { data, error, loading, reload } = useAsync('settlement-monitor', () => repository!.listCompletedTrips())
   const { selectedId, select, clear, inspector } = useSelection()
+  /** By trip, so that one is never sent for another. Kept here, so that it survives a failed reload of the list. */
+  const [reversals, setReversals] = useState<Record<string, ReversalDraft | undefined>>({})
   const selected = data?.find((trip) => trip.trip_id === selectedId)
   const settled = data?.filter((trip) => trip.settlement === 'settled').length ?? 0
   const counts = [
@@ -63,6 +73,12 @@ export function SettlementMonitorPage() {
             detail={selected ? (
               <div className="space-y-4">
                 <SettlementCard key={selected.trip_id} trip={selected} loading={loading} onChanged={reload} onClear={clear} />
+                {selected.settled && selected.balance_centavos !== null && (
+                  <ReversalCard
+                    key={`reversals of ${selected.trip_id}`} trip={selected} settlement={selected.settled} balanceCentavos={selected.balance_centavos} typed={reversals[selected.trip_id]}
+                    onDraft={(next) => setReversals((all) => ({ ...all, [selected.trip_id]: next }))} onChanged={reload}
+                  />
+                )}
                 <PaymentEventCard trip={selected} />
                 <OutboxCard trip={selected} />
               </div>
@@ -80,13 +96,13 @@ export function SettlementMonitorPage() {
                       method(trip.payment_method) ?? 'Not recorded',
                       trip.quoted_fare === null ? 'Not recorded' : formatPhp(trip.quoted_fare),
                       SETTLEMENT_STATES[trip.settlement].label,
-                      trip.missing.includes('Booking link') ? 'No booking link' : 'Booking linked',
+                      information(trip),
                     ],
                   }))}
                   filters={['Method', 'Settlement', 'Information']} selectedId={selectedId} onSelect={(row) => select(row.id)}
                   renderCell={(column, value) => column === 'Settlement'
                     ? <StatusBadge tone={Object.values(SETTLEMENT_STATES).find((state) => state.label === value)?.tone ?? 'warn'} label={value} />
-                    : column === 'Information' && value === 'No booking link' ? <StatusBadge tone="bad" label={value} />
+                    : column === 'Information' && INFORMATION_TONES[value] ? <StatusBadge tone={INFORMATION_TONES[value]} label={value} />
                       : value}
                 />
               )}
@@ -120,7 +136,7 @@ const ACTIONS = {
   },
   ready_to_settle: {
     button: 'Settle trip (simulated)', title: 'Settle this trip?', confirm: 'Settle (simulated)',
-    note: 'The settlement, ledger entry, balance and queued Team 5 event are saved together. It is final: reversals are not built. No money moves.',
+    note: 'The settlement, ledger entry, balance and queued Team 5 event are saved together. It is never changed afterwards: a mistake is put right by a separate reversal. No money moves.',
   },
   insufficient_prepaid_load: {
     button: 'Retry settlement (simulated)', title: 'Retry the settlement?', confirm: 'Retry',
@@ -136,6 +152,7 @@ function SettlementCard({ trip, loading, onChanged, onClear }: { trip: Completed
   const [notice, setNotice] = useState<string | null>(null)
   const sending = useRef(false)
   const state = SETTLEMENT_STATES[trip.settlement]
+  const reversal = reversalOf(trip)
   const action = trip.settlement in ACTIONS ? trip.settlement as keyof typeof ACTIONS : null
 
   /**
@@ -166,6 +183,7 @@ function SettlementCard({ trip, loading, onChanged, onClear }: { trip: Completed
       <div className="mb-2 flex flex-wrap gap-2">
         <StatusBadge tone="neutral" label="Trip completed" />
         <StatusBadge tone={state.tone} label={state.label} />
+        {reversal && <StatusBadge tone={reversal.tone} label={reversal.label} />}
       </div>
       <p className="mb-3 text-sm text-slate-600">{state.detail}</p>
       {notice && <p role="status" className="mb-3 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-800">{notice}</p>}

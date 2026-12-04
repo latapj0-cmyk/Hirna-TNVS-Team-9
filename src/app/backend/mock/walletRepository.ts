@@ -1,21 +1,44 @@
 // Wallet repository over browser storage, administrator only. It shows fictional balances, ledger entries and
 // settlements, keeps the share rates, runs the two simulated steps in settlement.ts and records the simulated top-ups
-// of topUps.ts and their corrections of corrections.ts. No money moves.
+// of topUps.ts, their corrections of corrections.ts and the settlement reversals of reversals.ts. No money moves.
 // The first read may create the demo records or upgrade older ones, like a read by any other module. The
 // role check is demo behaviour only, not security.
 import { paymentState } from '../../../features/dispatch/rules.ts'
 import type { Trip } from '../../../features/dispatch/types.ts'
 import { fullName } from '../../../features/drivers/rules.ts'
 import { currentShareRule, isShareBps, netCorrection, SERVICE_TYPES } from '../../../features/wallet/rules.ts'
-import type { CompletedTripSettlement, DriverWallet, TripSettlement, WalletRepository } from '../../../features/wallet/types.ts'
+import type { CompensationView, CompletedTripSettlement, DriverWallet, ReversalView, TripSettlement, WalletRepository } from '../../../features/wallet/types.ts'
 import { RecordsError } from '../../../lib/records.ts'
 import type { Team9Role } from '../../../types/database.ts'
 import { postCorrection } from './corrections.ts'
+import { postReversal } from './reversals.ts'
 import type { DemoRecords } from './seed.ts'
-import { isAdjustmentEvent, postSettlement, receivePaymentEvent, settlementStatus, simulatedPaymentEvent } from './settlement.ts'
+import { isAdjustmentEvent, isReversalEvent, postSettlement, receivePaymentEvent, settlementStatus, simulatedPaymentEvent } from './settlement.ts'
 import { find, newId } from './shared.ts'
 import type { RecordsStore } from './storage.ts'
 import { postTopUp } from './topUps.ts'
+
+/** What has been put right for a driver so far, by corrections of top-ups and by reversals of settlements. Oldest first. */
+function driverHistory(driverId: string, { walletCorrections, settlementReversals }: DemoRecords): CompensationView[] {
+  const corrections = walletCorrections.filter((row) => row.driver_id === driverId).map((row): CompensationView => ({
+    kind: 'correction', id: row.id, original_id: row.top_up_id, issue_reference: row.issue_reference, wallet_kind: 'prepaid_load',
+    direction: row.direction, amount_centavos: row.amount_centavos, created_at: row.created_at,
+  }))
+  const reversals = settlementReversals.filter((row) => row.driver_id === driverId).map((row): CompensationView => ({
+    kind: 'reversal', id: row.id, original_id: row.trip_id, issue_reference: row.issue_reference, created_at: row.created_at,
+    ...(row.payment_method === 'cash' ? { wallet_kind: 'prepaid_load', direction: 'credit', amount_centavos: row.platform_fee_centavos }
+      : { wallet_kind: 'earned_payout', direction: 'debit', amount_centavos: row.driver_share_centavos }),
+  }))
+  return [...corrections, ...reversals].sort((a, b) => a.created_at.localeCompare(b.created_at))
+}
+
+function reversalViews(settlement: TripSettlement, { settlementReversals, walletTransactions, integrationEvents }: DemoRecords): ReversalView[] {
+  return settlementReversals.filter((reversal) => reversal.settlement_id === settlement.id).map(({ request_id: _id, ...reversal }) => ({
+    ...reversal,
+    balance_after_centavos: walletTransactions.find((entry) => entry.id === reversal.wallet_transaction_id)?.balance_after_centavos ?? null,
+    outbox_event: integrationEvents.filter(isReversalEvent).find((event) => event.id === reversal.outbox_event_id) ?? null,
+  }))
+}
 
 /** Fields are picked one by one so that new trip or booking data is not exposed by default. */
 function settlementView(trip: Trip, records: DemoRecords): CompletedTripSettlement {
@@ -39,6 +62,8 @@ function settlementView(trip: Trip, records: DemoRecords): CompletedTripSettleme
     payment_record: !booking ? 'unknown' : paymentState(booking) === 'demo_confirmed' ? 'mock_confirmation' : 'none',
     settlement: state,
     amounts, balance_centavos, payment_event, settled, outbox_event,
+    reversals: settled ? reversalViews(settled, records) : [],
+    driver_history: settled ? driverHistory(trip.driver_id, records) : [],
     missing: [
       ...(booking ? [] : ['Booking link', 'Payment method', 'Quoted fare']),
       ...(trip.completed_at ? [] : ['Completion time']),
@@ -48,12 +73,18 @@ function settlementView(trip: Trip, records: DemoRecords): CompletedTripSettleme
   }
 }
 
-/** Simulated earnings come from settlements only. Opening balances are not in them. */
-function earnings({ driver_id }: DriverWallet, settlements: readonly TripSettlement[]) {
-  const own = settlements.filter((settlement) => settlement.driver_id === driver_id)
+/** Simulated earnings come from settlements only. Opening balances are not in them. What was reversed is kept apart. */
+function earnings({ driver_id }: DriverWallet, { tripSettlements, settlementReversals }: DemoRecords) {
+  const own = tripSettlements.filter((settlement) => settlement.driver_id === driver_id)
+  const reversals = settlementReversals.filter((reversal) => reversal.driver_id === driver_id)
   const share = (cash: boolean) => own.filter((settlement) => (settlement.payment_method === 'cash') === cash)
     .reduce((sum, settlement) => sum + settlement.driver_net_share_centavos, 0)
-  return { settled_trips: own.length, digital_share_centavos: share(false), cash_share_centavos: share(true) }
+  const reversed = (cash: boolean) => reversals.filter((reversal) => (reversal.payment_method === 'cash') === cash)
+    .reduce((sum, reversal) => sum + reversal.driver_share_centavos, 0)
+  return {
+    settled_trips: own.length, digital_share_centavos: share(false), cash_share_centavos: share(true),
+    digital_share_reversed_centavos: reversed(false), cash_share_reversed_centavos: reversed(true),
+  }
 }
 
 export function createWallet(
@@ -75,7 +106,8 @@ export function createWallet(
     },
     async getOverview() {
       administrator()
-      const { drivers, driverWallets, walletTransactions, walletSetup, tripSettlements } = await store.read()
+      const records = await store.read()
+      const { drivers, driverWallets, walletTransactions, walletSetup } = records
       const named = (driverId: string) => {
         const driver = find(drivers, driverId, 'driver')
         return { driver_code: driver.driver_code, driver_name: fullName(driver), driver_status: driver.status }
@@ -84,7 +116,7 @@ export function createWallet(
         wallets: driverWallets
           .map((wallet) => ({
             driver_id: wallet.driver_id, earned_payout_centavos: wallet.earned_payout_centavos, prepaid_load_centavos: wallet.prepaid_load_centavos,
-            ...named(wallet.driver_id), ...earnings(wallet, tripSettlements),
+            ...named(wallet.driver_id), ...earnings(wallet, records),
           }))
           .sort((a, b) => a.driver_code.localeCompare(b.driver_code)),
         // Newest first. Sorting is stable, so entries of the same moment stay in the order in which they are stored.
@@ -132,7 +164,8 @@ export function createWallet(
     },
     async getTopUps() {
       administrator()
-      const { drivers, driverWallets, walletTransactions, walletTopUps, walletCorrections, integrationEvents } = await store.read()
+      const records = await store.read()
+      const { drivers, driverWallets, walletTransactions, walletTopUps, walletCorrections, integrationEvents } = records
       const balanceAfter = new Map(walletTransactions.map((entry) => [entry.id, entry.balance_after_centavos]))
       const events = new Map(integrationEvents.filter(isAdjustmentEvent).map((event) => [event.id, event]))
       return {
@@ -142,6 +175,7 @@ export function createWallet(
           const last = own.at(-1)
           return {
             driver_id, driver_code: driver.driver_code, driver_name: fullName(driver), driver_status: driver.status, prepaid_load_centavos, top_up_count: own.length,
+            history: driverHistory(driver_id, records),
             last_top_up: last ? { amount_centavos: last.amount_centavos, external_reference: last.external_reference, created_at: last.created_at } : null,
           }
         }).sort((a, b) => a.driver_code.localeCompare(b.driver_code)),
@@ -170,6 +204,13 @@ export function createWallet(
       return store.update((records) => {
         administrator()
         return postCorrection(records, request, now())
+      })
+    },
+    async reverseSettlement(request) {
+      administrator()
+      return store.update((records) => {
+        administrator()
+        return postReversal(records, request, now())
       })
     },
   }

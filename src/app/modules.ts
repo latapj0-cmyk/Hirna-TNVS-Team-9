@@ -64,7 +64,7 @@ export const MODULES: readonly AppModule[] = [
       'Real cash collection and payment confirmation: both are simulated here',
       'Meter readings, so Metered Taxi trips cannot be settled',
       'Real top-up payments: top-ups are simulated here',
-      'Adjustments that do not correct a top-up, refunds and reversals',
+      'Adjustments that do not correct a top-up, passenger refunds, and reversing a reversal',
       'Payout requests and approvals',
       'Delivery to Team 5 and its acknowledgements',
     ],

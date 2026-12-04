@@ -98,7 +98,7 @@ test('the list shows every driver with the load and last top-up, and the top-ups
     'amount_centavos', 'balance_after_centavos', 'corrections', 'created_at', 'currency', 'driver_code', 'driver_id', 'driver_name', 'external_reference', 'id', 'net_correction_centavos', 'reason', 'recorded_by', 'simulated', 'wallet_transaction_id'])
   assert.equal(drivers.length, 30)
   assert.deepEqual(drivers[5], {
-    driver_id: 'demo-driver-6', driver_code: 'DEMO-D006', driver_name: 'Demo Driver 6', driver_status: 'qualified', prepaid_load_centavos: 2_600, top_up_count: 3,
+    driver_id: 'demo-driver-6', driver_code: 'DEMO-D006', driver_name: 'Demo Driver 6', driver_status: 'qualified', prepaid_load_centavos: 2_600, top_up_count: 3, history: [],
     last_top_up: { amount_centavos: 300, external_reference: 'Third', created_at: new Date(NOW.getTime() + 120_000).toISOString() },
   })
   assert.deepEqual([drivers[0].top_up_count, drivers[0].last_top_up], [0, null])
