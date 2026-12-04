@@ -10,7 +10,7 @@ import type { BookingStatus, DocumentType, DriverStatus, PaymentMethod, ServiceT
 import { addDays, manilaDate, manilaDayStartIso } from '../../../utils/datetime.ts'
 import { driverEligibility } from '../../../features/drivers/rules.ts'
 import { currentShareRule, DEFAULT_SHARE_BPS, SERVICE_TYPES, WALLET_KINDS } from '../../../features/wallet/rules.ts'
-import type { DriverWallet, FareSplitRule, WalletSetup, WalletTransaction } from '../../../features/wallet/types.ts'
+import type { DriverWallet, FareSplitRule, PaymentEvent, SettlementEvent, TripSettlement, WalletSetup, WalletTransaction } from '../../../features/wallet/types.ts'
 
 /** The one digital booking with a MOCK payment confirmation: seed data only, no payment exists. */
 export const MOCK_CONFIRMED_BOOKING_ID = 'demo-booking-10'
@@ -18,7 +18,9 @@ export const MOCK_CONFIRMED_BOOKING_ID = 'demo-booking-10'
 /** Everything version 2 held. Its trips had no `driver_share_bps`. */
 export type Operations = { drivers: Driver[]; vehicles: Vehicle[]; bookings: Booking[]; trips: Trip[]; tripEvents: TripEvent[] }
 export type WalletRecords = { walletSetup: WalletSetup; fareSplitRules: FareSplitRule[]; driverWallets: DriverWallet[]; walletTransactions: WalletTransaction[] }
-export type DemoRecords = Operations & WalletRecords
+/** Added in version 4. Both lists start empty: no settlement or event is ever made up for an existing trip. */
+export type SettlementRecords = { tripSettlements: TripSettlement[]; integrationEvents: (PaymentEvent | SettlementEvent)[] }
+export type DemoRecords = Operations & WalletRecords & SettlementRecords
 
 const OPENING_EARNED = 250_000
 const OPENING_LOAD = 80_000
@@ -69,7 +71,7 @@ export function seedRecords(now: Date): DemoRecords {
     const booking = operations.bookings.find((candidate) => candidate.id === trip.booking_id)
     return booking ? { ...trip, driver_share_bps: currentShareRule(wallets.fareSplitRules, booking.service_type)?.driver_share_bps ?? null } : trip
   })
-  return { ...operations, trips, ...wallets }
+  return { ...operations, trips, ...wallets, tripSettlements: [], integrationEvents: [] }
 }
 
 export function seedOperations(now: Date): Operations {

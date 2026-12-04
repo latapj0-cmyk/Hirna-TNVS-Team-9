@@ -1,7 +1,7 @@
-// Wallet rules: share rates, money in centavos and ledger consistency. Nothing here settles a trip.
+// Wallet rules: share rates, money in centavos, the fare split and ledger consistency. Settling is in mock/settlement.ts.
 import type { ServiceType } from '../../types/database.ts'
 import { formatPhp } from '../../utils/format.ts'
-import type { DriverWallet, FareSplitRule, WalletKind, WalletTransaction } from './types.ts'
+import type { DriverWallet, FareSplitRule, SettlementState, WalletKind, WalletTransaction } from './types.ts'
 
 export const SERVICE_TYPES: readonly ServiceType[] = ['city_ride', 'airport_transfer', 'intercity', 'parcel_delivery', 'metered_taxi']
 
@@ -26,6 +26,44 @@ export function parseShare(value: string): number | null {
   if (!match) return null
   const bps = Number(match[1]) * 100 + Number((match[2] ?? '').padEnd(2, '0'))
   return isShareBps(bps) ? bps : null
+}
+
+/** ₱9,999,999,999.99, the most that `numeric(12,2)` holds. Far above it, two amounts a centavo apart are the same number. */
+const MAX_FARE_CENTAVOS = 999_999_999_999
+
+/** A booking fare in whole centavos. Null unless it is in PHP, above zero, within the limit and has at most two decimals. */
+export function fareCentavos(fare: unknown, currency: unknown): number | null {
+  if (currency !== 'PHP' || typeof fare !== 'number') return null
+  const centavos = Math.round(fare * 100)
+  return isWhole(centavos, 1, MAX_FARE_CENTAVOS) && centavos / 100 === fare ? centavos : null
+}
+
+/**
+ * The driver's share, rounded to the nearest centavo with halves up as in the SQL, and the rest as platform fee.
+ * The fare is split at 10,000 so that no step leaves the range of exact integers.
+ */
+export function splitFare(grossCentavos: number, driverShareBps: number): { share: number; fee: number } {
+  const share = Math.floor(grossCentavos / 10_000) * driverShareBps + Math.floor(((grossCentavos % 10_000) * driverShareBps + 5_000) / 10_000)
+  return { share, fee: grossCentavos - share }
+}
+
+/** What each ledger type does. An opening balance exists for both balances. */
+export const LEDGER_TYPES: Record<WalletTransaction['transaction_type'], { label: string; direction: 'credit' | 'debit'; kinds: readonly WalletKind[] }> = {
+  opening_balance: { label: 'Fictional opening balance', direction: 'credit', kinds: WALLET_KINDS },
+  trip_credit: { label: 'Simulated digital trip: driver share', direction: 'credit', kinds: ['earned_payout'] },
+  cash_commission_debit: { label: 'Simulated cash trip: platform commission', direction: 'debit', kinds: ['prepaid_load'] },
+}
+export const formatEntry = ({ direction, amount_centavos }: Pick<WalletTransaction, 'direction' | 'amount_centavos'>): string =>
+  `${direction === 'credit' ? '+' : '−'}${formatCentavos(amount_centavos)}`
+
+export const SETTLEMENT_STATES: Record<SettlementState, { label: string; tone: 'good' | 'warn' | 'bad' | 'neutral'; detail: string }> = {
+  not_completed: { label: 'Not completed', tone: 'neutral', detail: 'The ride has not been completed.' },
+  not_settleable: { label: 'Cannot be settled', tone: 'neutral', detail: 'The trip has no linked booking or no share rate saved at assignment. Neither is filled in later, so it can never be settled.' },
+  awaiting_fare: { label: 'Awaiting verified fare', tone: 'warn', detail: 'There is no final fare. Metered Taxi needs a meter reading verified by a second person, which is not built.' },
+  awaiting_payment: { label: 'Awaiting payment event', tone: 'warn', detail: 'No payment event is recorded for this trip.' },
+  insufficient_prepaid_load: { label: 'Insufficient prepaid load', tone: 'bad', detail: "The payment event is recorded, but the driver's prepaid load does not cover the platform fee. Nothing was posted." },
+  ready_to_settle: { label: 'Ready to settle', tone: 'warn', detail: 'The payment event is recorded and nothing blocks settlement. Nothing has been posted yet.' },
+  settled: { label: 'Settled (simulated)', tone: 'good', detail: 'The simulated settlement is posted and final.' },
 }
 
 /** The rate a new assignment gets. Exactly one rule per service type is active. */

@@ -47,7 +47,7 @@ export function ResetDemoData({ onDone }: { onDone: () => void }) {
             )
           }}
         >
-          <p>All changes saved in this browser to drivers, vehicles, bookings, trips, wallets and share rates are replaced by the starting demo records. This includes trip history and the demo wallet ledger.</p>
+          <p>All changes saved in this browser to drivers, vehicles, bookings, trips, wallets and share rates are replaced by the starting demo records. This includes trip history, the demo wallet ledger, simulated payment events and settlements.</p>
           <p className="mt-2">A copy of the current records is saved first. If it cannot be saved, nothing is reset. The app has no screen to restore it.</p>
           {error && <p role="alert" className="mt-2 text-rose-800">{error}</p>}
         </ConfirmDialog>
@@ -56,14 +56,14 @@ export function ResetDemoData({ onDone }: { onDone: () => void }) {
   )
 }
 
-/** Loading and failure states for a record screen. Only the administrator can reset damaged data. */
+/** Loading and failure states for a record screen. Only the administrator can reset damaged data; nobody can reset newer data. */
 export function LoadState({ loading, error, hasData, onRetry }: { loading: boolean; error: string | null; hasData: boolean; onRetry: () => void }) {
   const canReset = can(useProfile().role, 'drivers.manage')
   if (error) {
     return (
       <Card>
         <ErrorState message={error} onRetry={onRetry} />
-        {/damaged|newer version/.test(error) && (
+        {/damaged/.test(error) && (
           <>
             <Can permission="drivers.manage"><ResetDemoData onDone={onRetry} /></Can>
             {!canReset && <p className="text-sm text-slate-600">Ask the administrator to reset the demo data.</p>}

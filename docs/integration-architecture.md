@@ -1,6 +1,6 @@
 # Team 9 integration architecture (Teams 5, 6 and 10)
 
-For the Team 9 owner and the engineers of Teams 5, 6 and 10. State as of 2026-12-03. **Nothing described as
+For the Team 9 owner and the engineers of Teams 5, 6 and 10. State as of 2026-12-04. **Nothing described as
 proposed exists yet, and no integration is connected.**
 
 ## Boundary
@@ -30,7 +30,8 @@ Minimum fields follow `CLAUDE.md` section 7. Every message carries `schema_versi
 |---|---|---|---|
 | In | `booking.created` | External booking ID, service type, pickup and drop-off labels and coordinates, minimal passenger reference, payment method, quoted fare, currency, requested time | **Not built.** Only the demo simulator creates bookings |
 | In | `booking.cancelled` | External IDs, state, timestamp | **Not built** |
-| In | `payment.confirmed` | External booking ID, amount, `PHP`, provider reference, timestamp | Database function written (000009); **no Edge Function** |
+| In | `payment.confirmed` | External booking ID, amount, `PHP`, provider reference, timestamp | Database function written (000009); **no Edge Function**. Simulated in mock mode (below) |
+| In | `payment.cash_collected` | In the demo: external booking ID, amount, `PHP`, payment reference, timestamp | **Provisional, not in the contract.** Mock mode only; awaiting Team 10 contract approval |
 | Out | `driver.assigned`, `trip.status_changed`, `trip.completed` | Team 9 booking and trip IDs, external booking ID, driver and vehicle references, status, timestamps, allowed telemetry summary | **Not built; nothing queued** |
 | Out | Final fare for metered or adjusted trips | Trip, external booking ID, amount, currency | **Not in the contract.** Proposed; needs agreement |
 
@@ -40,7 +41,7 @@ Never send driver documents or wallet account numbers.
 
 | Direction | Event | Data | State today |
 |---|---|---|---|
-| Out | `trip.settlement.posted` | Trip and booking references, gross fare, driver share, platform fee, method, wallet ledger reference, settlement time | **Queued** by settlement; no worker. The current live function's message lacks the ledger reference and time; 000008 includes them |
+| Out | `trip.settlement.posted` | Trip and booking references, gross fare, driver share, platform fee, method, wallet ledger reference, settlement time | **Queued** by settlement; no worker. The current live function's message lacks the ledger reference and time; 000008 includes them. Also queued by the mock, marked `simulated` |
 | Out | `driver.payout.requested` | Driver reference, amount, currency, payout token (never raw credentials), idempotency key | **Not built** |
 | In | Acknowledgement | Our reference, their reference, status | **Not built** |
 
@@ -54,6 +55,17 @@ Team 9 does not claim Team 5 has posted anything until an acknowledgement arrive
 | In | Acknowledgement and status | Our PO ID, their reference, status | **Not built** |
 
 The missing reorder fields must be added before Team 6 is connected.
+
+### Simulation in the app's mock mode
+
+The demo app creates these messages in the browser, keeps them in its local demo records and sends nothing. It is
+not an integration, and no partner has approved its details:
+
+- It has `payment.confirmed` and the provisional `payment.cash_collected` as received messages, and
+  `trip.settlement.posted` as a queued one with 0 delivery attempts.
+- Every message carries `simulated: true`. The cash event is also marked `provisional: true`.
+- Booking and payment references are made up (`DEMO-T10-…`, `DEMO-PAY-…`, `DEMO-CASH-…`).
+- Amounts are whole centavos. The unit for real messages is still to be agreed.
 
 ## Configuration, one set per partner
 
@@ -85,7 +97,7 @@ integration is off and messages stay queued.
 | Team | Needed from them |
 |---|---|
 | All | Contact, authentication method, endpoints, credentials exchange, schema versions, error and retry behaviour, test environment |
-| 10 | Booking payloads; when payment is final; refunds and cancellation after payment; hiding digital methods while paused; how they receive the final fare |
+| 10 | Booking payloads; whether `payment.cash_collected` exists, and who records cash; amount unit; when payment is final; refunds and cancellation after payment; hiding digital methods while paused; how they receive the final fare |
 | 5 | Settlement payload fields; acknowledgement format; payout process; reconciliation |
 | 6 | Reorder payload; supplier identifiers (theirs against ours); acknowledgement and status values |
 

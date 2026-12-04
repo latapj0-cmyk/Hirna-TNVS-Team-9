@@ -1,4 +1,5 @@
-// Wallet access, and the list of completed trips. Balances, rates and driver records are in walletFoundation.test.ts.
+// Wallet access, and the list of completed trips. Balances, rates and driver records are in walletFoundation.test.ts,
+// payment events and settlement in walletSettlement.test.ts.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
@@ -19,6 +20,8 @@ const METHODS: Record<keyof WalletRepository, (repository: WalletRepository) => 
   getOverview: (r) => r.getOverview(),
   listRates: (r) => r.listRates(),
   setRate: (r) => r.setRate('city_ride', 8000),
+  simulatePayment: (r) => r.simulatePayment('demo-trip-3'),
+  settle: (r) => r.settle('demo-trip-3'),
 }
 
 /** Every storage call is recorded, so a refused call can be shown to touch nothing. */
@@ -61,7 +64,7 @@ test('every wallet route belongs to the module and is wrapped in its guard', () 
   assert.deepEqual([...app.matchAll(/path="(\/wallet[^"]*)"/g)].map((match) => match[1]), ['/wallet/settlements', '/wallet/rates'])
 })
 
-test('the repository offers no settlement, top-up, refund, reversal or payout', () => {
+test('the repository offers the two simulated steps, and no top-up, refund, reversal, payout or delivery', () => {
   assert.deepEqual(Object.keys(setup().wallet).sort(), Object.keys(METHODS).sort())
 })
 
@@ -138,12 +141,12 @@ test('trips without a booking show missing information and nothing is filled in'
   for (const row of rows) {
     assert.deepEqual([row.service_type, row.payment_method, row.quoted_fare, row.currency, row.driver_share_bps, row.completed_at], [null, null, null, null, null, null])
     assert.equal(row.payment_record, 'unknown')
-    assert.equal(row.settlement, 'not_settled')
+    assert.deepEqual([row.settlement, row.amounts, row.payment_event, row.settled, row.outbox_event], ['not_settleable', null, null, null, null])
     assert.deepEqual(row.missing, ['Booking link', 'Payment method', 'Quoted fare', 'Completion time', 'Share rate'])
   }
 })
 
-test('completing a trip lists it as unsettled, with its quote and saved rate, and no share, fee or payment', async () => {
+test('completing a trip lists it as waiting for payment, with its quote and saved rate, and posts nothing', async () => {
   const context = setup()
   const ids = async () => (await context.wallet.listCompletedTrips()).map((row) => row.trip_id)
   assert.ok(!(await ids()).includes('demo-trip-3')) // in progress
@@ -156,12 +159,12 @@ test('completing a trip lists it as unsettled, with its quote and saved rate, an
   const row = rows[0]
   assert.deepEqual(
     [row.payment_method, row.quoted_fare, row.currency, row.payment_record, row.settlement, row.completed_at, row.driver_share_bps],
-    ['cash', 140, 'PHP', 'none', 'not_settled', NOW.toISOString(), 8500])
-  assert.deepEqual(row.missing, [])
-  // The exact fields: no amount collected, share, fee, earning, balance, contact or passenger data.
+    ['cash', 140, 'PHP', 'none', 'awaiting_payment', NOW.toISOString(), 8500])
+  assert.deepEqual([row.missing, row.payment_event, row.settled, row.outbox_event], [[], null, null, null])
+  // The exact fields: no contact, passenger or document data.
   assert.deepEqual(Object.keys(row).sort(), [
-    'completed_at', 'currency', 'driver_code', 'driver_name', 'driver_share_bps', 'dropoff_label', 'missing', 'payment_method',
-    'payment_record', 'pickup_label', 'plate_number', 'quoted_fare', 'service_type', 'settlement', 'trip_id',
+    'amounts', 'balance_centavos', 'completed_at', 'currency', 'driver_code', 'driver_name', 'driver_share_bps', 'dropoff_label', 'missing', 'outbox_event',
+    'payment_event', 'payment_method', 'payment_record', 'pickup_label', 'plate_number', 'quoted_fare', 'service_type', 'settled', 'settlement', 'trip_id',
   ])
   // Completion posts nothing: balances and ledger are exactly as they were.
   assert.deepEqual(await context.wallet.getOverview(), before)
@@ -178,7 +181,7 @@ test('a cancelled trip is not listed, and a mock confirmation is not a payment o
   const rows = await context.wallet.listCompletedTrips()
   assert.ok(!rows.some((row) => row.trip_id === 'demo-trip-1'))
   const row = rows.find((candidate) => candidate.trip_id === tripId)!
-  assert.deepEqual([row.payment_method, row.payment_record, row.settlement], ['gcash', 'mock_confirmation', 'not_settled'])
+  assert.deepEqual([row.payment_method, row.payment_record, row.settlement], ['gcash', 'mock_confirmation', 'awaiting_payment'])
 })
 
 test('a completed Metered Taxi trip waits for a verified meter reading, whatever its quote and rate', async () => {
@@ -209,7 +212,9 @@ test('the wallet makes no network request', async () => {
   globalThis.fetch = () => { requests += 1; return Promise.reject(new Error('blocked')) }
   try {
     const context = setup()
+    await context.dispatch.complete('demo-trip-3', 99_999)
     for (const call of Object.values(METHODS)) await call(context.wallet)
+    assert.equal((await context.wallet.listCompletedTrips())[0].settlement, 'settled')
   } finally {
     globalThis.fetch = original
   }
@@ -223,5 +228,5 @@ test('the wallet makes no network request', async () => {
 
 test('the module lists what is not built', () => {
   const missing = wallet.notBuilt!.join(' ')
-  for (const word of [/Settlement/, /meter readings/, /Top-ups/, /refunds/, /Payout/, /Team 5/]) assert.match(missing, word)
+  for (const word of [/payment confirmation/, /Meter readings/, /Top-ups/, /refunds/, /Payout/, /Delivery to Team 5/]) assert.match(missing, word)
 })

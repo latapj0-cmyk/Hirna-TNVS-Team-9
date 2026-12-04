@@ -1,6 +1,7 @@
-// Wallet records of the mock prototype. Field names follow public.driver_wallets, wallet_transactions and
-// fare_split_rules, except that money is in whole centavos and rates are in basis points. All amounts are
-// FICTIONAL. Nothing here settles a trip, moves money or talks to another team.
+// Wallet, settlement and event records of the mock prototype. Field names follow public.driver_wallets,
+// wallet_transactions, fare_split_rules, trip_settlements and integration_logs, except that money is in whole
+// centavos and rates are in basis points. All amounts are FICTIONAL and every event is SIMULATED in this
+// browser: no money moves, and no other team sends or receives anything.
 import type { DriverStatus, PaymentMethod, ServiceType } from '../../types/database.ts'
 
 export type WalletKind = 'earned_payout' | 'prepaid_load'
@@ -14,17 +15,20 @@ export type DriverWallet = {
   updated_at: string
 }
 
-/** Append-only. `opening_balance` and `direction` exist in the mock only, not in the SQL schema. */
+/**
+ * Append-only. `opening_balance` is a fictional starting balance: not a trip, not earned and not settled. The
+ * other two are written by a settlement. `opening_balance` and `direction` exist in the mock only, not in SQL.
+ */
 export type WalletTransaction = {
   id: string
   driver_id: string
   wallet_kind: WalletKind
-  /** A fictional starting balance: not a trip, not earned and not settled. The only type so far. */
-  transaction_type: 'opening_balance'
+  transaction_type: 'opening_balance' | 'trip_credit' | 'cash_commission_debit'
   direction: 'credit' | 'debit'
   amount_centavos: number
   balance_after_centavos: number
-  trip_id: null
+  /** Null for an opening balance only. */
+  trip_id: string | null
   description: string
   created_at: string
 }
@@ -53,6 +57,106 @@ export type WalletSetup = {
   backup_key: string | null
 }
 
+/**
+ * A SIMULATED Team 10 event, created in this browser by the administrator. Team 10 did not send or verify it.
+ * Append-only. It records a payment only: settling the trip is a separate action.
+ */
+export type PaymentEvent = {
+  id: string
+  direction: 'inbound'
+  source_team: 'team10'
+  target_team: 'team9'
+  /** `payment.cash_collected` is a PROVISIONAL, mock-only contract that Team 10 has not approved. */
+  event_type: 'payment.cash_collected' | 'payment.confirmed'
+  schema_version: '1.0'
+  correlation_id: string
+  idempotency_key: string
+  /** Fictional: `DEMO-T10-<booking id>`. */
+  external_reference: string
+  occurred_at: string
+  payload: { external_booking_id: string; amount_centavos: number; currency: 'PHP'; payment_reference: string }
+  simulated: true
+  provisional: boolean
+  /** Recorded here. Not proof that another team sent it. */
+  status: 'received'
+  created_at: string
+}
+
+/** What a sender supplies. The other fields are added when the event is recorded. */
+export type SentPaymentEvent = Omit<PaymentEvent, 'id' | 'status' | 'created_at'>
+
+/** The demo outbox entry for Team 5. It stays queued: nothing here can send it. */
+export type SettlementEvent = {
+  id: string
+  direction: 'outbound'
+  source_team: 'team9'
+  target_team: 'team5'
+  event_type: 'trip.settlement.posted'
+  schema_version: '1.0'
+  /** The same as in the payment event. */
+  correlation_id: string
+  idempotency_key: string
+  external_reference: string
+  occurred_at: string
+  payload: {
+    trip_id: string
+    booking_id: string
+    external_booking_id: string
+    driver_id: string
+    gross_fare_centavos: number
+    driver_net_share_centavos: number
+    platform_fee_centavos: number
+    payment_method: PaymentMethod
+    currency: 'PHP'
+    wallet_transaction_id: string | null
+    settled_at: string
+    simulated: true
+  }
+  simulated: true
+  provisional: false
+  status: 'queued'
+  attempts: 0
+  created_at: string
+}
+
+/** At most one per trip, written together with its ledger entry, balance and outbox event. Never changed. */
+export type TripSettlement = {
+  id: string
+  trip_id: string
+  booking_id: string
+  driver_id: string
+  service_type: ServiceType
+  payment_method: PaymentMethod
+  currency: 'PHP'
+  /** Copied from the trip. */
+  driver_share_bps: number
+  /** Copied from the booking. */
+  gross_fare_centavos: number
+  driver_net_share_centavos: number
+  platform_fee_centavos: number
+  /** Null when there is nothing to credit or deduct: no entry of zero is written. */
+  wallet_transaction_id: string | null
+  payment_event_id: string
+  outbox_event_id: string
+  settled_at: string
+  settled_by: 'administrator'
+  simulated: true
+}
+
+/** Where a trip stands. Worked out from the records each time and never stored. */
+export type SettlementState =
+  | 'not_completed' | 'not_settleable' | 'awaiting_fare' | 'awaiting_payment' | 'insufficient_prepaid_load' | 'ready_to_settle' | 'settled'
+
+export type SettlementAmounts = {
+  gross_fare_centavos: number
+  driver_net_share_centavos: number
+  platform_fee_centavos: number
+  /** The balance a settlement changes: earned payout for a digital trip, prepaid load for a cash trip. */
+  wallet_kind: WalletKind
+  direction: 'credit' | 'debit'
+  change_centavos: number
+}
+
 export type CompletedTripSettlement = {
   trip_id: string
   completed_at: string | null
@@ -71,8 +175,14 @@ export type CompletedTripSettlement = {
   driver_share_bps: number | null
   /** `mock_confirmation` is seed data: no payment exists. `unknown` means there is no booking to check. */
   payment_record: 'none' | 'mock_confirmation' | 'unknown'
-  /** Nothing can be settled yet. Metered Taxi also lacks its fare: a meter reading verified by a second person. */
-  settlement: 'not_settled' | 'awaiting_fare'
+  settlement: SettlementState
+  /** What a settlement posts or has posted. Null where the fare or rate is unknown. */
+  amounts: SettlementAmounts | null
+  /** The driver's balance that `amounts` refers to, as it is now. */
+  balance_centavos: number | null
+  payment_event: PaymentEvent | null
+  settled: TripSettlement | null
+  outbox_event: SettlementEvent | null
   /** Information this particular trip lacks. */
   missing: string[]
 }
@@ -81,9 +191,15 @@ export type WalletView = Pick<DriverWallet, 'driver_id' | 'earned_payout_centavo
   driver_code: string
   driver_name: string
   driver_status: DriverStatus
+  /** SIMULATED earnings, from settlements only: opening balances are never included. */
+  settled_trips: number
+  /** Driver share of digital trips, credited to the earned payout balance. */
+  digital_share_centavos: number
+  /** Driver share of cash trips. The driver keeps it in cash, so it is in no balance. */
+  cash_share_centavos: number
 }
 
-export type WalletTransactionView = Omit<WalletTransaction, 'trip_id'> & { driver_code: string; driver_name: string }
+export type WalletTransactionView = WalletTransaction & { driver_code: string; driver_name: string }
 
 export type WalletOverview = {
   wallets: WalletView[]
@@ -101,4 +217,11 @@ export type WalletRepository = {
   listRates: () => Promise<FareSplitRule[]>
   /** Applies to assignments made from now on. Trips already assigned keep their rate. */
   setRate: (service: ServiceType, driverShareBps: number) => Promise<void>
+  /**
+   * Records the SIMULATED Team 10 payment event of a completed trip, built from the saved records. It changes no
+   * balance and settles nothing. `recorded` is false if the event was there already.
+   */
+  simulatePayment: (tripId: string) => Promise<{ recorded: boolean; state: SettlementState }>
+  /** Settles the trip if nothing blocks it. `posted` is true only for the one call that settled it. */
+  settle: (tripId: string) => Promise<{ posted: boolean; state: SettlementState }>
 }

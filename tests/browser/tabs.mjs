@@ -2,7 +2,8 @@
 //   node tests/browser/tabs.mjs
 // It serves the actual source with Vite in mock mode, opens two tabs in separate processes of a headless
 // browser with a new profile, and calls the same backend the screens use. The browser can reach localhost
-// only. Set BROWSER_EXE to use another Chromium browser than Edge.
+// only. Set BROWSER_EXE to use another Chromium browser than Edge. Every wait has a limit, so a fault fails a check
+// with a message and cannot stop the run.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
@@ -19,6 +20,12 @@ const { createServer } = await import('vite')
 const EXE = process.env.BROWSER_EXE ?? 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'
 if (!existsSync(EXE)) throw new Error(`No browser at ${EXE}. Set BROWSER_EXE.`)
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
+/** The result of `promise`, or an error that says what did not happen in time. */
+function within(seconds, what, promise) {
+  let timer
+  return Promise.race([promise, new Promise((_, fail) => { timer = setTimeout(() => fail(new Error(`No answer after ${seconds} s: ${what}`)), seconds * 1000) })])
+    .finally(() => clearTimeout(timer))
+}
 
 // A blank page, so that only the calls below touch the records.
 const blank = { name: 'blank-page', configureServer(server) {
@@ -45,16 +52,39 @@ const PREPARE = `(async () => {
   api.app = api.createMockBackend(localStorage, api.docs)
   api.r = api.app.records
   api.until = (at) => new Promise((done) => setTimeout(done, at - Date.now()))
-  api.keys = () => new Promise((done) => { const open = indexedDB.open('hirna.demo'); open.onsuccess = () => {
-    const all = open.result.transaction('documents').objectStore('documents').getAllKeys(); all.onsuccess = () => { open.result.close(); done(all.result) } } })
+  /** Always ends: with the result, or with an error when the browser refuses the request or another tab keeps it blocked. */
+  api.request = (what, request, upgrade) => new Promise((done, fail) => {
+    let given = false
+    request.onupgradeneeded = () => upgrade?.(request.result)
+    request.onsuccess = () => { if (given) request.result?.close?.(); else done(request.result) }
+    request.onerror = () => fail(new Error(what + ' failed: ' + request.error?.name))
+    // A tab that is just letting go causes this too, so it counts only if it lasts.
+    request.onblocked = () => setTimeout(() => { given = true; fail(new Error(what + ' is blocked: another tab still holds the database.')) }, 5000)
+  })
+  api.keys = async () => {
+    const database = await api.request('Opening the database to list its keys', indexedDB.open('hirna.demo'))
+    try { return await api.request('Listing the keys', database.transaction('documents').objectStore('documents').getAllKeys()) } finally { database.close() }
+  }
   api.settle = async (calls) => { const done = await Promise.allSettled(calls); return [done.filter((d) => d.status === 'fulfilled').length, done.filter((d) => d.status === 'rejected').map((d) => d.reason.code ?? String(d.reason))] }
+  api.ride = async (booking, driver = 'demo-driver-2', vehicle = 'demo-vehicle-1') => {
+    const id = await api.r.dispatch.assign(booking, driver, vehicle)
+    for (const status of ['driver_en_route', 'arrived', 'passenger_onboard', 'in_progress']) await api.r.dispatch.advance(id, status)
+    await api.r.dispatch.complete(id, (await api.r.vehicles.get(vehicle)).full.current_odometer_km + 10)
+    return id
+  }
+  /** A database as a B1a build creates it: version 1, with this text as its document. */
+  api.oldDatabase = async (text) => {
+    const database = await api.request('Creating a version 1 database', indexedDB.open('hirna.demo', 1), (created) => created.createObjectStore('documents').put(text, 'records'))
+    database.close()
+    return true
+  }
   await api.app.auth.signIn('admin@demo.invalid', '')
 })()`
 
 async function newTab(before = '') {
-  const target = await (await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: 'PUT' })).json()
+  const target = await (await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: 'PUT', signal: AbortSignal.timeout(20_000) })).json()
   const socket = new WebSocket(target.webSocketDebuggerUrl)
-  await new Promise((done) => socket.addEventListener('open', done))
+  await within(20, 'connecting to a new tab', new Promise((done, fail) => { socket.addEventListener('open', done); socket.addEventListener('error', () => fail(new Error('The new tab refused the connection.'))) }))
   let id = 0
   const waiting = new Map()
   socket.addEventListener('message', ({ data }) => {
@@ -63,13 +93,16 @@ async function newTab(before = '') {
     waiting.get(message.id)?.(message)
     waiting.delete(message.id)
   })
-  const send = (method, params = {}) => new Promise((done, fail) => {
+  socket.addEventListener('close', () => { for (const answer of waiting.values()) answer({ error: { message: 'The tab closed before it answered.' } }) })
+  const send = (method, params = {}, seconds = 30, what = method) => within(seconds, what, new Promise((done, fail) => {
     id += 1
     waiting.set(id, (m) => (m.error ? fail(new Error(m.error.message)) : done(m.result)))
     socket.send(JSON.stringify({ id, method, params }))
-  })
-  const tab = async (expression) => {
-    const { result, exceptionDetails } = await send('Runtime.evaluate', { expression: `(async () => (${expression}))()`, awaitPromise: true, returnByValue: true })
+  }))
+  /** Runs code in the tab. The limit is far above what any call needs, unless a check expects less. */
+  const tab = async (expression, seconds = 60) => {
+    const { result, exceptionDetails } = await send('Runtime.evaluate', { expression: `(async () => (${expression}))()`, awaitPromise: true, returnByValue: true },
+      seconds, expression.replace(/\s+/g, ' ').slice(0, 160))
     if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text)
     return result.value
   }
@@ -85,8 +118,11 @@ async function newTab(before = '') {
 }
 
 let failed = 0
+/** A normal run takes a few minutes. After this, checks that have not started count as failed. */
+const deadline = Date.now() + 8 * 60_000
 async function check(name, run) {
   try {
+    if (Date.now() > deadline) throw new Error('Not run: the checks before it used up the 8 minutes of this run.')
     console.log(`PASS  ${name}${await run().then((detail) => (detail ? `\n        ${detail}` : ''))}`)
   } catch (error) {
     failed += 1
@@ -98,8 +134,32 @@ const together = (tabs, work) => {
   const at = Date.now() + 400
   return Promise.all(tabs.map((tab, t) => tab(`api.until(${at}).then(async () => (${work(t)}))`)))
 }
-const wipe = (tab) => tab(`new Promise((done, fail) => { localStorage.removeItem('hirna.demo.records'); const r = indexedDB.deleteDatabase('hirna.demo'); r.onsuccess = () => done(); r.onerror = () => fail(r.error) })`)
-/** Version 2 as the previous release saved it. */
+const wipe = (tab) => tab(`(localStorage.removeItem('hirna.demo.records'), api.request('Deleting the database', indexedDB.deleteDatabase('hirna.demo')).then(() => true))`)
+/** Version 3 as B1a saved it, with spacing the app would not write itself. */
+const V3 = `(() => { const { tripSettlements, integrationEvents, ...data } = api.seedRecords(new Date()); data.drivers[0].notes = 'edited ₱'
+  return JSON.stringify({ schemaVersion: 3, data }, null, 1) })()`
+/** The browser refuses the save (put) or backup (add), or the finished transaction is undone (abort), during this call. */
+const refusing = (failing, call) => `(async () => {
+  const P = IDBObjectStore.prototype, original = { put: P.put, add: P.add }
+  if ('${failing}' === 'abort') P.put = function (...args) { const request = original.put.apply(this, args); request.onsuccess = () => this.transaction.abort(); return request }
+  else P['${failing}'] = function () { throw new DOMException('full', 'QuotaExceededError') }
+  try { await ${call}; return 'no error' } catch (e) { return e.code ?? e.name } finally { Object.assign(P, original) }
+})()`
+/** Closes a new tab after it has written everything for this call, but before the transaction could end. */
+async function closeDuring(call) {
+  const victim = await newTab()
+  await victim(`(() => { const put = IDBObjectStore.prototype.put
+    IDBObjectStore.prototype.put = function (...args) { const request = put.apply(this, args); const spin = () => { this.get('x').onsuccess = spin }; spin(); window.written = true; return request }
+    void ${call}; return true })()`)
+  for (let i = 0; i < 50 && !(await victim(`!!window.written`)); i += 1) await sleep(20)
+  assert.equal(await victim(`!!window.written`), true)
+  await sleep(100)
+  await victim.close()
+  await sleep(300)
+}
+/** What a settlement may change. */
+const money = (records) => [records.walletTransactions.length, records.tripSettlements.length, records.integrationEvents.filter((e) => e.direction === 'outbound').length]
+/** Version 2 as the release before B1a saved it. */
 const V2 = `(() => { const data = api.seedOperations(new Date()); for (const trip of data.trips) delete trip.driver_share_bps; data.drivers[0].notes = 'edited ₱'
   return JSON.stringify({ schemaVersion: 2, data }, null, 1) })()`
 
@@ -213,47 +273,176 @@ try {
     return '20 of 20 rounds'
   })
 
-  await check('a failure after the backup was written: no backup, no version 3, original intact, retry works', async () => {
+  await check('a failure after the backup was written: no backup, no new version, original intact, retry works', async () => {
     for (const failing of ['put', 'add', 'abort']) {
       await wipe(one)
       await one(`localStorage.setItem('hirna.demo.records', ${V2})`)
       const raw = await one(`localStorage.getItem('hirna.demo.records')`)
-      // The browser itself refuses the version 3 save (put), the backup (add), or the finished transaction (abort).
-      const error = await one(`(async () => {
-        const P = IDBObjectStore.prototype, original = { put: P.put, add: P.add }
-        if ('${failing}' === 'abort') P.put = function (...args) { const request = original.put.apply(this, args); request.onsuccess = () => this.transaction.abort(); return request }
-        else P['${failing}'] = function () { throw new DOMException('full', 'QuotaExceededError') }
-        try { await api.store.read(); return 'no error' } catch (e) { return e.code ?? e.name } finally { Object.assign(P, original) }
-      })()`)
+      const error = await one(refusing(failing, 'api.store.read()'))
       assert.notEqual(error, 'no error')
       assert.deepEqual(await one(`api.keys()`), [], failing)
       assert.equal(await one(`localStorage.getItem('hirna.demo.records')`), raw)
       await one(`api.store.read().then(() => true)`)
       assert.equal(await one(`api.docs.read('records.v2-1')`), raw)
     }
-    return 'refused at the version 3 save, at the backup, and at the end of the transaction'
+    return 'refused at the save, at the backup, and at the end of the transaction'
   })
 
   await check('a tab closed in the middle of an upgrade or change leaves nothing half saved', async () => {
     for (let round = 0; round < 5; round += 1) {
       await wipe(one)
       await one(`localStorage.setItem('hirna.demo.records', ${V2})`)
-      const victim = await newTab()
-      // Everything is written, then the transaction is kept busy until the tab is gone.
-      await victim(`(() => { const put = IDBObjectStore.prototype.put
-        IDBObjectStore.prototype.put = function (...args) { const request = put.apply(this, args); const spin = () => { this.get('x').onsuccess = spin }; spin(); window.written = true; return request }
-        void api.store.read(); return true })()`)
-      for (let i = 0; i < 50 && !(await victim(`!!window.written`)); i += 1) await sleep(20)
-      await sleep(100)
-      await victim.close()
-      await sleep(300)
+      await closeDuring('api.store.read()')
       assert.deepEqual(await one(`api.keys()`), [])
       assert.equal((await one(`api.store.read()`)).walletSetup.from_version, 2)
     }
     return '5 of 5 rounds, and the next tab upgraded normally'
   })
 
+  await check('both tabs simulate the same payment event, then settle the same trip: one event, one settlement, no error', async () => {
+    for (let round = 0; round < 20; round += 1) {
+      await wipe(one)
+      const [booking, driver, vehicle, change] = round % 2 ? ['demo-booking-5', 'demo-driver-14', 'demo-vehicle-2', [250_000, 77_300]] : ['demo-booking-10', 'demo-driver-2', 'demo-vehicle-1', [273_800, 80_000]]
+      const id = await one(`api.ride('${booking}', '${driver}', '${vehicle}')`)
+      const before = money(await one(`api.store.read()`))
+      const events = (await together(tabs, () => `Promise.all([1, 2, 3].map(() => api.r.wallet.simulatePayment('${id}')))`)).flat()
+      assert.deepEqual([events.filter((e) => e.recorded).length, events.every((e) => e.state === 'ready_to_settle')], [1, true])
+      assert.deepEqual(money(await two(`api.store.read()`)), before)
+      const results = (await together(tabs, () => `Promise.all([1, 2, 3].map(() => api.r.wallet.settle('${id}')))`)).flat()
+      assert.deepEqual([results.filter((r) => r.posted).length, results.every((r) => r.state === 'settled')], [1, true])
+      const records = await two(`api.store.read()`)
+      assert.deepEqual(money(records), before.map((n) => n + 1))
+      const wallet = records.driverWallets.find((w) => w.driver_id === driver)
+      assert.deepEqual([wallet.earned_payout_centavos, wallet.prepaid_load_centavos, records.integrationEvents.length], [...change, 2])
+    }
+    return '20 of 20 rounds, digital and cash in turn, 3 calls per tab: 1 event, 1 ledger entry, 1 settlement, 1 outbox event, balance changed once'
+  })
+
+  await check('one tab records the event while the other settles: settled completely or not at all', async () => {
+    const seen = { settled: 0, awaiting_payment: 0 }
+    for (let round = 0; round < 20; round += 1) {
+      await wipe(one)
+      const id = await one(`api.ride('demo-booking-10')`)
+      const settling = round % 2
+      const { posted, state } = (await together(tabs, (t) => (t === settling ? `api.r.wallet.settle('${id}')` : `api.r.wallet.simulatePayment('${id}')`)))[settling]
+      const records = await one(`api.store.read()`)
+      seen[state] += 1
+      assert.equal(posted, state === 'settled')
+      assert.deepEqual(money(records), posted ? [47, 1, 1] : [46, 0, 0])
+      assert.equal(records.integrationEvents.filter((e) => e.direction === 'inbound').length, 1)
+    }
+    assert.equal(seen.settled + seen.awaiting_payment, 20)
+    return `settle came second ${seen.settled} times and first ${seen.awaiting_payment} times; an event alone never settled a trip`
+  })
+
+  await check('two cash trips compete for one prepaid load: one settles, the other is blocked, the load is never negative', async () => {
+    for (let round = 0; round < 20; round += 1) {
+      await wipe(one)
+      await one(`api.store.update((r) => { r.bookings[3].quoted_fare = 100; r.bookings[4].quoted_fare = 120 })`) // fees of ₱15 and ₱18 against ₱20
+      const ids = [await one(`api.ride('demo-booking-4', 'demo-driver-6')`), await one(`api.ride('demo-booking-5', 'demo-driver-6')`)]
+      for (const id of ids) assert.equal((await one(`api.r.wallet.simulatePayment('${id}')`)).state, 'ready_to_settle')
+      const results = await together(tabs, (t) => `api.r.wallet.settle('${ids[t]}')`)
+      assert.deepEqual(results.map((r) => r.state).sort(), ['insufficient_prepaid_load', 'settled'])
+      const records = await two(`api.store.read()`)
+      assert.equal(records.driverWallets.find((w) => w.driver_id === 'demo-driver-6').prepaid_load_centavos, results[0].posted ? 500 : 200)
+      assert.deepEqual(money(records), [47, 1, 1])
+    }
+    return '20 of 20 rounds'
+  })
+
+  await check('20 trips of one driver, every one settled by both tabs at once: the exact total, no entry twice or lost', async () => {
+    await wipe(one)
+    await one(`api.store.update((r) => { for (let n = 0; n < 20; n += 1) r.bookings.push({ ...r.bookings[3], id: 'many-' + n }) })`)
+    const ids = await one(`(async () => { const ids = []; for (let n = 0; n < 20; n += 1) ids.push(await api.ride('many-' + n)); return ids })()`)
+    const results = (await together(tabs, (t) => `Promise.all(${JSON.stringify(t ? ids : ids.toReversed())}.map(async (id) => { await api.r.wallet.simulatePayment(id); return api.r.wallet.settle(id) }))`)).flat()
+    assert.deepEqual([results.filter((r) => r.posted).length, results.every((r) => r.state === 'settled')], [20, true])
+    const records = await two(`api.store.read()`)
+    assert.deepEqual([money(records), records.integrationEvents.length], [[66, 20, 20], 40])
+    assert.equal(records.driverWallets.find((w) => w.driver_id === 'demo-driver-2').prepaid_load_centavos, 80_000 - 20 * 2_400)
+    return 'load ₱800 − 20 × ₱24 = ₱320, 20 ledger entries, 20 settlements, 20 outbox events'
+  })
+
+  await check('a refused save or a closed tab leaves event and settlement complete or absent, and a retry works once', async () => {
+    const id = await (async () => { await wipe(one); return one(`api.ride('demo-booking-10')`) })()
+    for (const call of [`api.r.wallet.simulatePayment('${id}')`, `api.r.wallet.settle('${id}')`]) {
+      const before = await one(`api.docs.read('records')`)
+      for (const failing of ['put', 'abort']) {
+        assert.notEqual(await one(refusing(failing, call)), 'no error')
+        assert.equal(await two(`api.docs.read('records')`), before, failing)
+      }
+      for (let round = 0; round < 3; round += 1) {
+        await closeDuring(call)
+        assert.equal(await one(`api.docs.read('records')`), before)
+      }
+      await one(call)
+      assert.notEqual(await one(`api.docs.read('records')`), before)
+    }
+    const records = await one(`api.store.read()`)
+    assert.deepEqual([money(records), records.driverWallets[1].earned_payout_centavos], [[47, 1, 1], 273_800])
+    return 'for both steps: refused at the save, undone at the end, and tab closed 3 times'
+  })
+
+  await check('version 3 in a B1a database, opened by both tabs at once: one upgrade, exact backup, two empty lists added', async () => {
+    for (let round = 0; round < 20; round += 1) {
+      await wipe(one)
+      const raw = await one(V3)
+      await one(`api.oldDatabase(${JSON.stringify(raw)})`)
+      const [a, b] = await together(tabs, () => `api.store.read()`)
+      assert.deepEqual(a, b)
+      assert.deepEqual(a, { ...JSON.parse(raw).data, tripSettlements: [], integrationEvents: [] })
+      assert.deepEqual(await one(`api.keys()`), ['records', 'records.v3-1'])
+      assert.equal(await two(`api.docs.read('records.v3-1')`), raw)
+      assert.equal(JSON.parse(await two(`api.docs.read('records')`)).schemaVersion, 4)
+    }
+    return '20 of 20 rounds'
+  })
+
+  await check('a version 3 upgrade that fails or is cut off: the version 3 document is unchanged, and a retry works', async () => {
+    for (const failing of ['put', 'add', 'abort', 'close']) {
+      await wipe(one)
+      const raw = await one(V3)
+      await one(`api.oldDatabase(${JSON.stringify(raw)})`)
+      if (failing === 'close') await closeDuring('api.store.read()')
+      else assert.notEqual(await one(refusing(failing, 'api.store.read()')), 'no error')
+      assert.deepEqual([await one(`api.keys()`), await one(`api.docs.read('records')`)], [['records'], raw], failing)
+      await one(`api.store.read().then(() => true)`)
+      assert.equal(await one(`api.docs.read('records.v3-1')`), raw)
+    }
+    return 'refused at the save, at the backup, at the end of the transaction, and by closing the tab'
+  })
+
+  await check('a client that asks for database version 1 is refused by the browser and can touch nothing', async () => {
+    const before = [await one(`api.docs.read('records')`), await one(`api.keys()`)]
+    const open = (version) => `new Promise((done) => { const r = indexedDB.open('hirna.demo', ${version}); r.onerror = () => done(r.error.name); r.onblocked = () => done('blocked'); r.onsuccess = () => { r.result.close(); done('opened') } })`
+    assert.deepEqual([await two(open(1)), await two(open(2))], ['VersionError', 'opened'])
+    assert.deepEqual([await one(`api.docs.read('records')`), await one(`api.keys()`)], before)
+    // The same protection applies to this build when a later one has raised the version.
+    await one(`api.request('Opening database version 3', indexedDB.open('hirna.demo', 3)).then((database) => { database.close(); return true })`)
+    assert.deepEqual(await two(`api.settle([api.r.drivers.list(), api.r.wallet.setRate('city_ride', 8000), api.r.reset()])`), [0, ['newer_version', 'newer_version', 'newer_version']])
+    await wipe(one)
+  })
+
+  await check('an older tab that does not let go of the database: reported, nothing changed, works once it is closed', async () => {
+    const raw = await one(V3)
+    await one(`api.oldDatabase(${JSON.stringify(raw)})`)
+    await two(`api.request('Holding the database', indexedDB.open('hirna.demo', 1)).then((database) => { window.held = database; return true })`)
+    try {
+      // The app has to report this at once. Waiting for the other tab would never end.
+      const error = await one(`api.store.read().then(() => 'read', (e) => e.message)`, 10)
+      assert.match(error, /older version.*Close it/)
+      assert.equal(await two(`api.request('Reading the held database', held.transaction('documents').objectStore('documents').get('records'))`), raw)
+    } finally {
+      await two(`held.close()`) // also after a failure, or every later check would be blocked
+    }
+    await sleep(300)
+    assert.equal(await one(`api.store.read().then((r) => r.tripSettlements.length)`), 0)
+    assert.equal(await one(`api.docs.read('records.v3-1')`), raw)
+  })
+
   await check('an existing backup cannot be replaced', async () => {
+    await wipe(one)
+    await one(`localStorage.setItem('hirna.demo.records', ${V2})`)
+    await one(`api.store.read().then(() => true)`)
     const before = await one(`api.docs.read('records.v2-1')`)
     const error = await one(`api.docs.transact('records', (current) => ({ result: 1, save: 'x', backup: { key: 'records.v2-1', text: 'x' } })).then(() => 'saved', (e) => e.code)`)
     assert.equal(error, 'storage')
@@ -303,9 +492,10 @@ try {
   // Asked to close itself: the process started above may only have been a launcher that is already gone.
   if (control) {
     const socket = new WebSocket(`ws://127.0.0.1:${port}${control}`)
-    await new Promise((done) => { socket.onopen = () => socket.send('{"id":1,"method":"Browser.close"}'); socket.onclose = done; socket.onerror = done })
+    await within(15, 'closing the browser', new Promise((done) => { socket.onopen = () => socket.send('{"id":1,"method":"Browser.close"}'); socket.onclose = done; socket.onerror = done }))
+      .catch((error) => { failed += 1; console.log(`FAIL  ${error.message}`) })
   }
-  await server.close()
+  await within(15, 'stopping the server', server.close()).catch((error) => console.log(error.message))
   await sleep(1500)
   try { rmSync(profile, { recursive: true, force: true }) } catch { /* the browser may still hold a file; it is a temporary folder */ }
 }

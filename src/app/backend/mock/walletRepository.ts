@@ -1,15 +1,16 @@
-// Wallet repository over browser storage, administrator only. It shows fictional balances and ledger entries
-// and keeps the share rates. It settles nothing and moves no money: the only thing it can change is a rate.
+// Wallet repository over browser storage, administrator only. It shows fictional balances, ledger entries and
+// settlements, keeps the share rates, and runs the two simulated steps in settlement.ts. No money moves.
 // The first read may create the demo records or upgrade older ones, like a read by any other module. The
 // role check is demo behaviour only, not security.
 import { paymentState } from '../../../features/dispatch/rules.ts'
 import type { Trip } from '../../../features/dispatch/types.ts'
 import { fullName } from '../../../features/drivers/rules.ts'
 import { currentShareRule, isShareBps, SERVICE_TYPES } from '../../../features/wallet/rules.ts'
-import type { CompletedTripSettlement, WalletRepository } from '../../../features/wallet/types.ts'
+import type { CompletedTripSettlement, DriverWallet, TripSettlement, WalletRepository } from '../../../features/wallet/types.ts'
 import { RecordsError } from '../../../lib/records.ts'
 import type { Team9Role } from '../../../types/database.ts'
 import type { DemoRecords } from './seed.ts'
+import { postSettlement, receivePaymentEvent, settlementStatus, simulatedPaymentEvent } from './settlement.ts'
 import { find, newId } from './shared.ts'
 import type { RecordsStore } from './storage.ts'
 
@@ -18,6 +19,7 @@ function settlementView(trip: Trip, records: DemoRecords): CompletedTripSettleme
   const driver = find(records.drivers, trip.driver_id, 'driver')
   const vehicle = find(records.vehicles, trip.vehicle_id, 'vehicle')
   const booking = records.bookings.find((candidate) => candidate.id === trip.booking_id)
+  const { state, amounts, balance_centavos, payment_event, settled, outbox_event } = settlementStatus(trip, records)
   return {
     trip_id: trip.id,
     completed_at: trip.completed_at,
@@ -32,8 +34,8 @@ function settlementView(trip: Trip, records: DemoRecords): CompletedTripSettleme
     currency: booking?.currency ?? null,
     driver_share_bps: trip.driver_share_bps,
     payment_record: !booking ? 'unknown' : paymentState(booking) === 'demo_confirmed' ? 'mock_confirmation' : 'none',
-    // A metered fare needs a reading verified by a second person, which nothing can record yet.
-    settlement: booking?.service_type === 'metered_taxi' ? 'awaiting_fare' : 'not_settled',
+    settlement: state,
+    amounts, balance_centavos, payment_event, settled, outbox_event,
     missing: [
       ...(booking ? [] : ['Booking link', 'Payment method', 'Quoted fare']),
       ...(trip.completed_at ? [] : ['Completion time']),
@@ -41,6 +43,14 @@ function settlementView(trip: Trip, records: DemoRecords): CompletedTripSettleme
       ...(booking?.service_type === 'metered_taxi' ? ['Verified meter reading'] : []),
     ],
   }
+}
+
+/** Simulated earnings come from settlements only. Opening balances are not in them. */
+function earnings({ driver_id }: DriverWallet, settlements: readonly TripSettlement[]) {
+  const own = settlements.filter((settlement) => settlement.driver_id === driver_id)
+  const share = (cash: boolean) => own.filter((settlement) => (settlement.payment_method === 'cash') === cash)
+    .reduce((sum, settlement) => sum + settlement.driver_net_share_centavos, 0)
+  return { settled_trips: own.length, digital_share_centavos: share(false), cash_share_centavos: share(true) }
 }
 
 export function createWallet(
@@ -62,18 +72,21 @@ export function createWallet(
     },
     async getOverview() {
       administrator()
-      const { drivers, driverWallets, walletTransactions, walletSetup } = await store.read()
+      const { drivers, driverWallets, walletTransactions, walletSetup, tripSettlements } = await store.read()
       const named = (driverId: string) => {
         const driver = find(drivers, driverId, 'driver')
         return { driver_code: driver.driver_code, driver_name: fullName(driver), driver_status: driver.status }
       }
       return {
         wallets: driverWallets
-          .map(({ driver_id, earned_payout_centavos, prepaid_load_centavos }) => ({ driver_id, earned_payout_centavos, prepaid_load_centavos, ...named(driver_id) }))
+          .map((wallet) => ({
+            driver_id: wallet.driver_id, earned_payout_centavos: wallet.earned_payout_centavos, prepaid_load_centavos: wallet.prepaid_load_centavos,
+            ...named(wallet.driver_id), ...earnings(wallet, tripSettlements),
+          }))
           .sort((a, b) => a.driver_code.localeCompare(b.driver_code)),
-        ledger: walletTransactions.map(({ id, driver_id, wallet_kind, transaction_type, direction, amount_centavos, balance_after_centavos, description, created_at }) => {
+        ledger: walletTransactions.map(({ id, driver_id, wallet_kind, transaction_type, direction, amount_centavos, balance_after_centavos, trip_id, description, created_at }) => {
           const { driver_code, driver_name } = named(driver_id)
-          return { id, driver_id, wallet_kind, transaction_type, direction, amount_centavos, balance_after_centavos, description, created_at, driver_code, driver_name }
+          return { id, driver_id, wallet_kind, transaction_type, direction, amount_centavos, balance_after_centavos, trip_id, description, created_at, driver_code, driver_name }
         }).sort((a, b) => b.created_at.localeCompare(a.created_at)),
         setup: { source: walletSetup.source, created_at: walletSetup.created_at, eligibility_reference_date: walletSetup.eligibility_reference_date },
       }
@@ -100,6 +113,18 @@ export function createWallet(
           effective_from: from, effective_until: null, is_active: true, changed_by: 'administrator',
         })
       })
+    },
+    // Two actions and two transactions: recording an event never touches money, and settling is always asked for.
+    async simulatePayment(tripId) {
+      administrator()
+      return store.update((records) => {
+        const recorded = receivePaymentEvent(records, simulatedPaymentEvent(tripId, records), now())
+        return { recorded, state: settlementStatus(find(records.trips, tripId, 'trip'), records).state }
+      })
+    },
+    async settle(tripId) {
+      administrator()
+      return store.update((records) => postSettlement(records, tripId, now()))
     },
   }
 }

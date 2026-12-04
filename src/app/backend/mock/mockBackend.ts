@@ -1,4 +1,4 @@
-// Local demonstration backend. It makes no network requests. Drivers, vehicles, bookings, trips and wallets
+// Local demonstration backend. It makes no network requests. Drivers, vehicles, bookings, trips, wallets and simulated settlements
 // persist in the browser's database (IndexedDB); low stock, parts usage and integration events are read-only
 // sample data. It must not import the Supabase client or any feature service; tests/mockMode.test.ts checks that.
 //
@@ -109,7 +109,7 @@ function demoDashboard(store: RecordsStore, currentRole: () => Team9Role | null,
     },
     loadTrend: async (from, to) => {
       if (!canAny(currentRole(), ['reports.read', 'dispatch.manage'])) throw forbidden()
-      // Saved trips only, on their recorded completion date. None is settled here, so there is no revenue.
+      // Saved trips only, on their recorded completion date. Settlements here are simulated, so no revenue is shown.
       const completed = (await store.read()).trips.filter((trip) => hasDate(trip.completed_at))
         .map(({ status, completed_at }) => ({ status, completed_at, settlement_id: null, final_gross_fare: null }))
       return buildTrend(completed, from, to).map((point) => ({ ...point, revenue: null }))

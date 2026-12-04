@@ -16,8 +16,8 @@ In mock mode:
 - A **DEMO MODE** badge is shown on every screen.
 - All records are fictional (`src/app/backend/mock/`).
 - Drivers and vehicles can be browsed and, as administrator, changed. Bookings and trips can be worked
-  by the administrator and the dispatcher. The administrator can see fictional driver wallets and change
-  the share rates. The other modules are read-only or not built.
+  by the administrator and the dispatcher. The administrator can see fictional driver wallets, change the
+  share rates, and simulate payment events and settlements. The other modules are read-only or not built.
 - The Supabase client module is never loaded, and the Supabase URL and key are blanked out of the app.
 - Demo sign-in is not security. Anyone can pick any role, and every rule below runs in the browser only.
 
@@ -44,12 +44,12 @@ In mock mode:
   not changed.
 - The quoted fare is shown read-only. No passenger name, contact detail or reference is stored.
 
-### Driver Wallet & Earnings (mock mode, foundation only)
+### Driver Wallet & Earnings (mock mode, simulated)
 
 | Screen | Path |
 |---|---|
-| Wallet overview: balances and opening entries | `/wallet` |
-| Settlement monitor: completed trips | `/wallet/settlements` |
+| Wallet overview: balances, simulated earnings and ledger | `/wallet` |
+| Settlement monitor: payment events, settlement and outbox per completed trip | `/wallet/settlements` |
 | Share rates and their history | `/wallet/rates` |
 
 Only the **Fleet Administrator** may open these screens or call the wallet repository. There is no driver
@@ -59,11 +59,11 @@ processing.
 **Balances.** Every driver has one wallet with two separate balances, which are never merged:
 
 - **Earned Payout Balance:** for money owed to the driver from settled GCash, card or Maya trips.
-- **Prepaid Load Balance:** for load kept with the platform, from which commission on cash trips will be
+- **Prepaid Load Balance:** for load kept with the platform, from which the platform fee of cash trips is
   taken at settlement.
 
-Settlement is not built, so the only entries are **fictional opening balances**. They are not trip earnings,
-top-ups or settlements. They are given once, when the demo records are created or upgraded, to seeded demo
+New demo data holds **fictional opening balances** only. They are not trip earnings, top-ups or settlements.
+They are given once, when the demo records are created or upgraded, to seeded demo
 drivers who meet the existing eligibility rule on that Manila date:
 
 | Driver | Earned | Load |
@@ -78,27 +78,66 @@ Balances are whole centavos, and each must equal its ledger entries or the recor
 **Share rates.** The driver's share starts at 85% for City Ride, Airport Transfer, Intercity and Parcel
 Delivery, and 95% for Metered Taxi. The administrator can change a rate. The old one is closed and kept in
 the history. Assigning a trip saves the rate current at that moment with the trip, and later changes do not
-reach it. Trips saved before version 3 have no rate, and none is filled in.
+reach it. Trips saved before version 3 have no rate, and none is filled in, so they can never be settled.
 
-**Completed is not settled.** Completion ends the ride. Settlement, which is not implemented, is the step
-that would post money. The settlement monitor therefore shows every completed trip as not settled, and a
-Metered Taxi trip as waiting for a verified meter reading, which cannot be entered yet. The figures are kept
-apart:
+**Completed is not settled.** Completing a trip ends the ride and posts nothing. Settling takes two separate
+actions by the administrator in the settlement monitor. Nothing runs by itself or is retried automatically.
+
+1. **Simulate Payment Event** records the event Team 10 would send. It changes no balance, and never settles.
+   - Cash trips: `payment.cash_collected`. This event type is **provisional, awaiting Team 10 contract
+     approval**, and exists in mock mode only.
+   - Digital trips: `payment.confirmed`, for `demo-booking-10` only.
+2. **Settle trip** posts, in one transaction, the settlement, the ledger entry, the new balance and one queued
+   `trip.settlement.posted` event for Team 5. All of them are saved, or none.
+
+| State | Meaning |
+|---|---|
+| Awaiting payment event | Completed, and no payment event is recorded |
+| Ready to settle | The event is recorded |
+| Insufficient prepaid load | The event is recorded and kept, but the load does not cover the fee of a cash trip. Nothing else is posted. The administrator can retry |
+| Awaiting verified fare | Metered Taxi, which needs a verified meter reading that cannot be entered yet, or an unusable fare |
+| Cannot be settled | No linked booking or no saved rate. Nothing is reconstructed |
+| Settled (simulated) | Posted and final |
+
+**Amounts.** The fare is the booking's and the rate is the one saved at assignment; no amount can be typed. The
+driver share is rounded to the centavo, half up, and the platform fee is the rest, so the two always add up to
+the fare. A fare with more than two decimals, or above the ₱9,999,999,999.99 that the database column holds, is
+unusable. Examples at 85%:
+
+| Trip | Fare | Driver share | Platform fee | Effect |
+|---|---|---|---|---|
+| `demo-booking-10`, GCash | ₱280.00 | ₱238.00 | ₱42.00 | Earned Payout Balance +₱238.00 |
+| `demo-booking-5`, cash | ₱180.00 | ₱153.00 | ₱27.00 | Prepaid Load Balance −₱27.00 |
+| `demo-booking-4`, cash, `demo-driver-6` | ₱160.00 | ₱136.00 | ₱24.00 | Blocked: the load is ₱20.00 |
+
+- On a cash trip the driver already holds the cash, so the share is shown as earned but is in no balance.
+- If the amount to credit or deduct is zero, no ledger entry is written. The settlement and the Team 5 event
+  still carry the exact amounts.
+- A driver who is suspended or made inactive after the ride can still be settled for.
+
+**Payment events** are checked field by field. An unknown booking, a trip that is not completed, another payment
+method, or an amount that differs from the fare is refused and nothing is saved. Repeating an event changes
+nothing; using its key or payment reference with other content is refused.
+
+**Order of times.** An event cannot be recorded before the payment happened, and a trip cannot be settled before its
+event was recorded; the same moment is allowed. If the computer's clock went back, settling is refused until it is
+right. Saved records that break this order are reported as damaged and are never corrected.
+
+**What cannot change.** Ledger entries, payment events, settlements and queued events are only ever added. Once
+a booking has a trip, its fare, currency, payment method, service type and payment confirmation are fixed, and so
+are the trip's ID, booking, driver, vehicle, assignment time, rate and, once set, completion time. A completed,
+cancelled or no-show trip keeps its status. Records that do not agree with each other are refused as damaged.
 
 | Figure | In this demo |
 |---|---|
-| Quoted fare | The booking's quote. Shown where a booking is linked |
-| Final fare | Not determined |
-| Collected payment | None recorded. The mock confirmation on `demo-booking-10` is not a payment |
-| Settled earnings, driver share, platform fee | Not calculated |
+| Quoted fare | The booking's quote, where a booking is linked. Used as the fare when the trip is settled |
+| Collected payment | None. A simulated event and the mock confirmation on `demo-booking-10` are not payments |
+| Driver share, platform fee, settled earnings | Simulated, from settled trips only |
 
-A trip without a linked booking (the starting history and migrated records) shows its payment method and
-quoted fare as not recorded. Nothing is reconstructed.
+**Missing:** real cash collection and payment confirmation, meter readings, fare adjustments, top-ups, refunds,
+reversals, payouts, and delivery of the queued events.
 
-**Missing:** settlement, driver shares and fees as amounts, earnings, cash collection, meter readings,
-payment confirmation, top-ups, adjustments, refunds, reversals and payouts.
-
-**Team 5 dependencies** (not connected): delivery of `trip.settlement.posted`, `driver.payout.requested`,
+**Team 5 dependencies** (not connected): delivery of `trip.settlement.posted`, which stays queued here, `driver.payout.requested`,
 the acknowledgement format, the payout process and reconciliation. See
 [docs/integration-architecture.md](docs/integration-architecture.md).
 
@@ -109,21 +148,22 @@ the acknowledgement format, the payout process and reconciliation. See
   cancelled and no-show are trip statuses.
 - **Completed rides** charts saved completed trips by their Manila completion date. Completed trips with no
   completion date, such as the starting history and migrated records, are counted but never charted.
-- **Gross revenue is not shown**: no fare is settled in demo mode.
+- **Gross revenue is not shown**: settlements in demo mode are simulated, so no fare is really received.
 - **Today's bookings** counts bookings of any status requested today, so it differs from unassigned.
 - Low stock, integration events and predictive insights for parts still use fixed sample data.
 
 ### Mock payment confirmation
 
-Digital (GCash, Maya, card) bookings stay on hold until confirmed, and **nothing in the app can confirm
-one**. One booking, `demo-booking-10`, carries a mock confirmation written into the seed data so that a
+Digital (GCash, Maya, card) bookings stay on hold until confirmed, and **nothing in the app can release
+one**. The simulated payment event comes after the ride and releases nothing. One booking, `demo-booking-10`, carries a mock confirmation written into the seed data so that a
 confirmed digital booking can be shown. No payment was made, received or verified, and nothing talks to
 Team 10. There is no cash conversion.
 
 ### Demo records
 
-Drivers, vehicles, bookings, trips, trip events, wallets, ledger entries and share rates are one document with
-`schemaVersion` 3, in this browser's IndexedDB (database `hirna.demo`, store `documents`, key `records`). Do
+Drivers, vehicles, bookings, trips, trip events, wallets, ledger entries, share rates, payment events and
+settlements are one document with `schemaVersion` 4, in this browser's IndexedDB (database `hirna.demo`, opened
+at database version 2, store `documents`, key `records`). Do
 not enter real personal or vehicle data: anyone using the browser can read and edit it. Only the demo sign-in
 and the idle timer use localStorage.
 
@@ -135,16 +175,24 @@ and the idle timer use localStorage.
   one tab still replaces a newer edit of the same record made in another.
 - Seed records are written only when there are none. Their dates are set on that day.
 - **Version 1 and 2 data** was kept in localStorage under `hirna.demo.records`. It is upgraded on first use and
-  **never changed or removed there**. An exact copy (`records.v1-1` or `records.v2-1`) and the version 3 records
-  are saved in one transaction, so there is never one without the other. A failed upgrade changes nothing and
-  is tried again on next use. No booking link, time, reading, event, rate or settlement is invented for existing
+  **never changed or removed there**.
+- **Version 3 data** is upgraded in place on first use. Two empty lists, for events and settlements, are added
+  and no record changes.
+- Every upgrade saves an exact copy of the old text (`records.v1-1`, `records.v2-1` or `records.v3-1`) and the new
+  records in one transaction, so there is never one without the other. A failed upgrade changes nothing and is
+  tried again on next use. No booking link, time, reading, event, rate or settlement is invented for existing
   trips. Six starting bookings are added to version 1 data, and the mock-confirmed booking to data without it.
-- An older build still reads its own copy in localStorage. Changes made there do not reach version 3.
+- **Older builds.** A build that saved version 3 asks for database version 1, so the browser refuses it: it can
+  neither read, change nor reset version 4 data. It reports that the browser does not allow access to the
+  database; use the current build. Builds from before version 3 still use their own copy in localStorage, and
+  changes made there do not reach this data.
 - **Reset demo data** (administrator; Driver Information, Fleet Management or Dispatch) replaces all of the
-  above, including wallets, ledger and rates. The previous document is kept as `records.reset-1`, `-2` and so
+  above, including wallets, ledger, rates, payment events and settlements. The previous document is kept as `records.reset-1`, `-2` and so
   on. If that copy cannot be saved, nothing is reset. Backups are never replaced, and there is no restore screen.
-- Damaged data, or data from a newer schema version, is reported and left alone until the administrator resets it.
-- To change the stored shape, raise `SCHEMA_VERSION` and add a step in `mock/storage.ts`.
+- Damaged data is reported and left alone until the administrator resets it. **Data from a newer version is
+  reported and can be neither changed nor reset.**
+- To change the stored shape, raise `SCHEMA_VERSION` and add a step in `mock/storage.ts`. Raise
+  `DATABASE_VERSION` in `mock/documentStore.ts` with it, so that older builds cannot touch the new data.
 
 ### Demo access
 
@@ -152,7 +200,7 @@ Applied to navigation, routes, screens and repositories (not security):
 
 | Role | Drivers | Vehicles | Dispatch | Wallet |
 |---|---|---|---|---|
-| Fleet Administrator | Everything | Everything | Everything, and reset | Balances, completed trips and share rates |
+| Fleet Administrator | Everything | Everything | Everything, and reset | Balances, share rates, payment events and settlement |
 | Operational Dispatcher | Read-only operational view with mobile number | Read-only operational view | Assign, change status, cancel, no-show, complete | None |
 | Fleet Auditor | Read-only, no contact details | Read-only, plus document status and expiry, maintenance and odometer history | Read-only, restricted (below) | None |
 | Store Keeper | None | Identification, status, odometer and service history only | None, including dashboard figures | None |
@@ -179,12 +227,15 @@ the hosted project. See [docs/database-contracts.md](docs/database-contracts.md)
 |---|---|---|
 | Fare split rule | One current rule per service type, always; the change takes effect at once | The active rule whose effective dates include that moment; assignment is refused without one |
 | Wallet amounts and rates | Whole centavos and basis points (8500 = 85%) | `numeric` pesos, and the share as a fraction (0.8500) |
-| Ledger | `opening_balance` entries, with a direction | No opening balance type; the transaction type implies the direction |
+| Ledger | `opening_balance`, `trip_credit` and `cash_commission_debit`, with a direction; no entry of zero | No opening balance type; the transaction type implies the direction |
+| Settlement | A separate action by the administrator | Attempted by the database when a trip is completed or paid |
+| Cash payment | Provisional `payment.cash_collected` event | Collection recorded by Team 9 staff |
+| Fare of a metered or adjusted trip | Cannot be settled | Verified meter reading, or an audited adjustment |
 | Status order | One step at a time | Forward only; steps can be skipped |
 | Completion | From in progress only | From passenger on board or in progress |
 | Cancellation and no-show | Before boarding only, reason required | Any open trip, note optional |
 | End odometer | Required | Optional; refused if the trip has no starting reading |
-| Digital payment | Cannot be confirmed or converted to cash | Server-only Team 10 confirmation, or administrator conversion to cash |
+| Digital payment | Simulated for `demo-booking-10` after the ride; a held booking cannot be confirmed or converted to cash | Server-only Team 10 confirmation, or administrator conversion to cash |
 | After completion | No money, trip count or activity log | Attempts settlement, raises the driver's trip count, logs the activity |
 | Document dates | Manila calendar date | `current_date` of the database |
 | Enforcement | Browser only | Database functions and row-level security |
@@ -192,9 +243,9 @@ the hosted project. See [docs/database-contracts.md](docs/database-contracts.md)
 ### Not implemented
 
 - Reassigning a trip, or cancelling a booking that has no trip.
-- Cash collection, meter readings, fare adjustment, settlement, earnings, top-ups, refunds, reversals and
-  payouts. Wallets hold fictional opening balances only (above).
-- Real payment confirmation, and any call to Team 5, Team 6 or Team 10.
+- Real cash collection, meter readings, fare adjustment, top-ups, refunds, reversals and payouts. Settlement and
+  earnings are simulated (above).
+- Real payment confirmation, delivery of queued events, and any call to Team 5, Team 6 or Team 10.
 - GPS, maps and realtime updates.
 - Activity log entries for dispatch actions, and trip lists on driver and vehicle profiles.
 - Grounding workflow, fuel records, store room actions, user management and system reports.
@@ -256,7 +307,7 @@ npm run build
 ```
 
 `node tests/browser/tabs.mjs` checks the demo records in two real tabs of an installed browser: simultaneous
-changes, the upgrade, and storage failures. It is not part of `npm test`, runs in mock mode with a new browser
+changes and settlements, upgrades, older clients and storage failures. It is not part of `npm test`, runs in mock mode with a new browser
 profile and reaches localhost only. Set `BROWSER_EXE` to use another Chromium browser than Edge.
 
 `npm run test:live` reads `.env` and contacts the hosted project. Do not run it without approval.

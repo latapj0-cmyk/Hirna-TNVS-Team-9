@@ -16,11 +16,11 @@ export function WalletHeader({ view, title, description }: { view: string; title
           { label: 'Driver Wallet & Earnings', to: view === '/wallet' ? undefined : '/wallet' },
           ...(view === '/wallet' ? [] : [{ label: title }]),
         ]}
-        action={<StatusBadge tone="warn" label="Fictional demo balances" />}
+        action={<StatusBadge tone="warn" label="Simulated, no real money" />}
       />
       <Tabs label="Wallet views" tabs={VIEWS.map((tab) => ({ ...tab, active: tab.to === view }))} />
       <p className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-        <strong>Completed does not mean settled.</strong> Settlement is not implemented in this demo. Balances are fictional starting amounts: no money was collected, earned, credited for a trip or paid out.
+        <strong>Simulated settlement.</strong> Completed does not mean settled, and a settled trip is settled in this demo only. No money moves, and neither Team 5 nor Team 10 is contacted. Opening balances are fictional and are not earnings.
       </p>
     </>
   )

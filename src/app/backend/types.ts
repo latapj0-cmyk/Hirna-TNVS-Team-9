@@ -37,7 +37,7 @@ export type DashboardData = {
   loadIntegrationHealth: () => Promise<IntegrationHealthRow[]>
 }
 
-/** Driver, vehicle and dispatch records that can be browsed and, by permitted roles, changed. In the wallet only share rates can be changed. */
+/** Driver, vehicle and dispatch records that can be browsed and, by permitted roles, changed. In the wallet, share rates can be changed and settlements simulated. */
 export type Records = {
   drivers: DriverRepository
   vehicles: VehicleRepository

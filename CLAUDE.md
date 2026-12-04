@@ -137,6 +137,7 @@ All contracts are versioned JSON, authenticated server-to-server, validated at t
 Inbound events:
 - `booking.created`: external booking ID, requested service type, pickup/drop-off labels and coordinates, passenger reference (minimize personal data), payment method, quoted fare, currency, requested time.
 - `booking.cancelled` / `payment.confirmed`: external IDs, state, amount, provider reference, timestamp. `payment.confirmed` enters only through `record_team10_payment_confirmation` (`service_role`).
+- `payment.cash_collected`: **provisional, mock mode only, awaiting Team 10 contract approval.** It is not part of the agreed contract; do not implement it outside the mock.
 Outbound events:
 - `driver.assigned`, `trip.status_changed`, `trip.completed`: Team 9 booking/trip IDs, external booking ID, driver/vehicle references, status, timestamps and allowed telemetry summary.
 Never expose driver private documents or wallet account numbers to Team 10.

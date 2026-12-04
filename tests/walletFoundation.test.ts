@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createRecords } from '../src/app/backend/mock/repositories.ts'
 import type { DemoRecords } from '../src/app/backend/mock/seed.ts'
-import { createRecordsStore, RECORDS_KEY } from '../src/app/backend/mock/storage.ts'
+import { createRecordsStore, RECORDS_KEY, SCHEMA_VERSION } from '../src/app/backend/mock/storage.ts'
 import { formatShare, parseShare } from '../src/features/wallet/rules.ts'
 import type { ServiceType } from '../src/types/database.ts'
 import { driverInput, memory, NOW, refuses, setup, TODAY } from './support/records.ts'
@@ -33,11 +33,12 @@ test('new demo data gives eligible drivers the approved fictional balances, and 
   }
 })
 
-test('opening balances are not earnings: trips, the dashboard and the trend are unchanged by them', async () => {
+test('opening balances are not earnings, and new demo data has no settlement or event', async () => {
   const { wallet, saved } = setup()
-  for (const trip of await wallet.listCompletedTrips()) assert.equal(trip.settlement, 'not_settled')
+  for (const trip of await wallet.listCompletedTrips()) assert.equal(trip.settlement, 'not_settleable')
   assert.ok(stored(saved).walletTransactions.every((entry) => entry.trip_id === null))
-  assert.ok(!Object.keys(stored(saved)).some((key) => /settlement|payout|integration|outbox/i.test(key)))
+  assert.deepEqual([stored(saved).tripSettlements, stored(saved).integrationEvents], [[], []])
+  for (const row of (await wallet.getOverview()).wallets) assert.deepEqual([row.settled_trips, row.digital_share_centavos, row.cash_share_centavos], [0, 0, 0])
 })
 
 test('the starting rates are 85% for TNVS services and 95% for Metered Taxi', async () => {
@@ -102,7 +103,7 @@ test('each service type gives its own rate, and none can be assigned without one
     await dispatch.listBookings()
     const data = stored(saved)
     data.bookings[3].service_type = service
-    saved.set(RECORDS_KEY, JSON.stringify({ schemaVersion: 3, data }))
+    saved.set(RECORDS_KEY, JSON.stringify({ schemaVersion: SCHEMA_VERSION, data }))
     const id = await dispatch.assign('demo-booking-4', 'demo-driver-2', 'demo-vehicle-1')
     assert.equal(stored(saved).trips.find((trip) => trip.id === id)!.driver_share_bps, bps, service)
   }
@@ -110,7 +111,7 @@ test('each service type gives its own rate, and none can be assigned without one
   await dispatch.listBookings()
   const data = stored(saved)
   data.bookings[3].service_type = 'unknown_service' as ServiceType
-  const text = JSON.stringify({ schemaVersion: 3, data })
+  const text = JSON.stringify({ schemaVersion: SCHEMA_VERSION, data })
   saved.set(RECORDS_KEY, text)
   await assert.rejects(dispatch.assign('demo-booking-4', 'demo-driver-2', 'demo-vehicle-1'), refuses('blocked', 'booking'))
   assert.equal(saved.get(RECORDS_KEY), text)

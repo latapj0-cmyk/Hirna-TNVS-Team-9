@@ -10,7 +10,7 @@ import { MasterDetail, TableSection } from '../dispatch/components.tsx'
 import { useSelection } from '../dispatch/useSelection.ts'
 import { Details, LinkButton, LoadState } from '../records/shared.tsx'
 import { WalletHeader } from './parts.tsx'
-import { formatCentavos, WALLET_KIND_LABELS } from './rules.ts'
+import { formatCentavos, formatEntry, LEDGER_TYPES, WALLET_KIND_LABELS } from './rules.ts'
 import type { WalletOverview, WalletView } from './types.ts'
 
 const WALLET_COLUMNS = ['Code', 'Driver', 'Driver status', 'Earned payout', 'Prepaid load']
@@ -24,7 +24,7 @@ export function WalletPage() {
 
   return (
     <>
-      <WalletHeader view="/wallet" title="Driver Wallet & Earnings" description="Fictional wallet balances and ledger entries per driver." />
+      <WalletHeader view="/wallet" title="Driver Wallet & Earnings" description="Fictional wallet balances, simulated trip earnings and ledger entries per driver." />
       <LoadState loading={loading} error={error} hasData={!!data} onRetry={reload} />
 
       {data && !error && (
@@ -47,9 +47,7 @@ export function WalletPage() {
               />
             )}
           </TableSection>
-          <Card title="Trip earnings">
-            <EmptyState message="No trip has been settled, so there are no trip earnings. Opening balances are not earnings." />
-          </Card>
+          <TripEarnings wallets={data.wallets} />
           <TableSection title="Wallet ledger" description="Entries are only ever added, never changed or removed.">
             {data.ledger.length === 0 ? <EmptyState message="No wallet entries exist." /> : (
               <DataTable
@@ -58,10 +56,10 @@ export function WalletPage() {
                   id: entry.id,
                   cells: [
                     entry.driver_code, formatDateTime(entry.created_at), entry.wallet_kind === 'earned_payout' ? 'Earned payout' : 'Prepaid load',
-                    'Fictional opening balance', `+${formatCentavos(entry.amount_centavos)}`, formatCentavos(entry.balance_after_centavos),
+                    LEDGER_TYPES[entry.transaction_type].label, formatEntry(entry), formatCentavos(entry.balance_after_centavos),
                   ],
                 }))}
-                filters={['Balance']}
+                filters={['Balance', 'Entry']}
                 renderCell={(column, value) => (column === 'Recorded' || column === 'Entry' ? value : <span className="whitespace-nowrap">{value}</span>)}
               />
             )}
@@ -69,6 +67,22 @@ export function WalletPage() {
         </MasterDetail>
       )}
     </>
+  )
+}
+
+/** Simulated settlements only. Opening balances are never part of these figures. */
+function TripEarnings({ wallets }: { wallets: readonly WalletView[] }) {
+  const sum = (key: 'settled_trips' | 'digital_share_centavos' | 'cash_share_centavos') => wallets.reduce((total, wallet) => total + wallet[key], 0)
+  return (
+    <Card title="Simulated trip earnings" description="From settled trips only. Opening balances are not earnings.">
+      {sum('settled_trips') === 0 ? <EmptyState message="No trip has been settled, so there are no trip earnings." /> : (
+        <Details items={[
+          ['Settled trips', String(sum('settled_trips'))],
+          ['Driver share credited, digital trips', formatCentavos(sum('digital_share_centavos'))],
+          ['Driver share kept in cash, not in any balance', formatCentavos(sum('cash_share_centavos'))],
+        ]} />
+      )}
+    </Card>
   )
 }
 
@@ -82,7 +96,9 @@ function WalletDetail({ wallet, ledger, onClear }: { wallet: WalletView; ledger:
       <Details items={[
         [WALLET_KIND_LABELS.earned_payout, formatCentavos(wallet.earned_payout_centavos)],
         [WALLET_KIND_LABELS.prepaid_load, formatCentavos(wallet.prepaid_load_centavos)],
-        ['Earned from settled trips', 'None. No trip is settled.'],
+        ['Settled trips (simulated)', String(wallet.settled_trips)],
+        ['Share credited, digital trips', formatCentavos(wallet.digital_share_centavos)],
+        ['Share kept in cash, in no balance', formatCentavos(wallet.cash_share_centavos)],
         ['Driver status', humanize(wallet.driver_status)],
       ]} />
       <h3 className="mt-4 mb-2 border-t border-slate-200 pt-3 text-xs font-semibold text-slate-500">Ledger entries</h3>
@@ -90,7 +106,7 @@ function WalletDetail({ wallet, ledger, onClear }: { wallet: WalletView; ledger:
         <ul className="space-y-2 text-sm text-slate-700">
           {entries.map((entry) => (
             <li key={entry.id}>
-              <span className="font-medium">+{formatCentavos(entry.amount_centavos)}</span> to {WALLET_KIND_LABELS[entry.wallet_kind]}
+              <span className="font-medium">{formatEntry(entry)}</span> {entry.direction === 'credit' ? 'to' : 'from'} {WALLET_KIND_LABELS[entry.wallet_kind]}
               <span className="block text-xs text-slate-500">{entry.description} {formatDateTime(entry.created_at)}</span>
             </li>
           ))}

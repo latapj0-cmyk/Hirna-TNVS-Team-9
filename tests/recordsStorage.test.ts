@@ -38,7 +38,7 @@ test('create, update and delete survive a reload', async () => {
 })
 
 test('damaged data is reported and left untouched until an explicit reset', async () => {
-  for (const raw of ['{not json', '[]', '{"schemaVersion":"1"}', '{"schemaVersion":2,"data":{}}', '{"schemaVersion":3,"data":{"drivers":[{}],"vehicles":[],"trips":[]}}', '{"schemaVersion":0,"data":{}}']) {
+  for (const raw of ['{not json', '[]', '{"schemaVersion":"1"}', '{"schemaVersion":2,"data":{}}', '{"schemaVersion":3,"data":{"drivers":[{}],"vehicles":[],"trips":[]}}', '{"schemaVersion":4,"data":{}}', '{"schemaVersion":4}', '{"schemaVersion":0,"data":{}}']) {
     const { saved, drivers, reset, session } = setup()
     saved.set(RECORDS_KEY, raw)
     await assert.rejects(drivers.list(), refuses('corrupt'), raw)
@@ -106,13 +106,17 @@ test('inconsistent wallets, ledger entries, rates or opening balances count as d
   for (const [name, change] of Object.entries(broken)) assert.equal(accepted(change), false, name)
 })
 
-test('data from a newer version is never overwritten silently', async () => {
-  const { saved, drivers } = setup()
+test('data from a newer version is never changed or reset, wherever it is saved', async () => {
   const raw = JSON.stringify({ schemaVersion: SCHEMA_VERSION + 1, data: {} })
-  saved.set(RECORDS_KEY, raw)
-  await assert.rejects(drivers.list(), refuses('newer_version'))
-  await assert.rejects(drivers.create(driverInput()), refuses('newer_version'))
-  assert.equal(saved.get(RECORDS_KEY), raw)
+  for (const place of ['saved', 'values'] as const) {
+    const context = setup()
+    context[place].set(place === 'saved' ? RECORDS_KEY : LEGACY_RECORDS_KEY, raw)
+    const before = [[...context.saved], [...context.values]]
+    for (const call of [() => context.drivers.list(), () => context.drivers.create(driverInput()), () => context.wallet.settle('demo-trip-3'), () => context.reset()]) {
+      await assert.rejects(call(), refuses('newer_version'), place)
+      assert.deepEqual([[...context.saved], [...context.values]], before, place)
+    }
+  }
 })
 
 test('a change is saved completely, or not at all', async () => {

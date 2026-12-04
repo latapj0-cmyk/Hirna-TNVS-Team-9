@@ -67,7 +67,7 @@ export function TrendCard({ refreshToken }: { refreshToken: number }) {
       )}
       <p className="mt-4 border-t border-slate-100 pt-3 text-xs text-slate-500">
         {local
-          ? 'Source: demo trips saved in this browser, by Manila completion date. Gross revenue is not shown: demo mode settles no fares.'
+          ? 'Source: demo trips saved in this browser, by Manila completion date. Gross revenue is not shown: settlements in demo mode are simulated.'
           : 'Source: trips by Manila completion date. Rides count every completed trip; gross revenue sums the final fare of settled trips only, so trips awaiting payment add no revenue yet.'}
       </p>
     </Card>

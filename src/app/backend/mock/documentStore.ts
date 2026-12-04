@@ -4,6 +4,11 @@
 import { RecordsError } from '../../../lib/records.ts'
 
 const DATABASE = 'hirna.demo'
+/**
+ * Raised together with a records version that older builds must not touch. The browser refuses a database to any
+ * build that asks for a lower version, so such a build can neither read, change nor reset the newer records.
+ */
+const DATABASE_VERSION = 2
 const STORE = 'documents'
 
 /** What one transaction saves. Leave `save` out to change nothing. */
@@ -26,17 +31,24 @@ export type DocumentStore = {
 
 const unavailable = () => new RecordsError('storage',
   'This browser does not allow access to its database (IndexedDB), so demo records cannot be opened. Nothing is saved anywhere else instead.')
+const newerDatabase = () => new RecordsError('newer_version',
+  'The saved demo data comes from a newer version of this app. Update the app to open it. It cannot be changed or reset here.')
+const olderTab = () => new RecordsError('storage',
+  'Another open tab uses an older version of this app. Close it, then try again. Nothing was changed.')
 const notSaved = () => new RecordsError('storage', 'The change was not saved: browser storage is full or blocked.')
 
 function open(factory: () => IDBFactory, onLost: () => void): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     let settled = false
-    const fail = () => { settled = true; reject(unavailable()) }
+    const fail = (error = unavailable()) => { settled = true; reject(error) }
     let request: IDBOpenDBRequest
-    try { request = factory().open(DATABASE, 1) } catch { return fail() }
-    request.onupgradeneeded = () => { request.result.createObjectStore(STORE) }
-    request.onerror = fail
-    request.onblocked = fail
+    try { request = factory().open(DATABASE, DATABASE_VERSION) } catch { return fail() }
+    // From version 1 nothing is converted here: the documents stay, and storage.ts upgrades them.
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains(STORE)) request.result.createObjectStore(STORE)
+    }
+    request.onerror = () => fail(request.error?.name === 'VersionError' ? newerDatabase() : unavailable())
+    request.onblocked = () => fail(olderTab())
     request.onsuccess = () => {
       const database = request.result
       // A connection that arrives after the failure was reported would only get in the way.

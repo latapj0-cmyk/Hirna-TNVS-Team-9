@@ -58,6 +58,9 @@ const WALLET: typeof DRIVERS = {
   getOverview: [[A], (b) => b.records.wallet.getOverview()],
   listRates: [[A], (b) => b.records.wallet.listRates()],
   setRate: [[A], (b) => b.records.wallet.setRate('city_ride', 8000)],
+  // Allowed, but this trip has no booking, so there is nothing to pay or settle. Only the role can give 'forbidden'.
+  simulatePayment: [[A], (b) => b.records.wallet.simulatePayment('demo-past-trip-1').catch((error: unknown) => { if (!(error instanceof RecordsError && error.code === 'blocked')) throw error })],
+  settle: [[A], (b) => b.records.wallet.settle('demo-past-trip-1')],
 }
 const QUEUE_ROLES: Record<QueueKey, readonly Team9Role[]> = {
   drivers: [A, D, F], vehicles: [A, D, F], trips: [A, D, F], bookings: [A, D, F], compliance: [A, D, F], 'low-stock': [A, S], integrations: [A],
@@ -132,7 +135,10 @@ test('Fleet Auditor receives document status and history, without numbers, refer
 
 test('no method returns a restricted field to a limited role', async () => {
   const backend = signedIn(A)
-  await backend.records.drivers.list()
+  // One settled trip, so that a payment event, a settlement and an outbox event exist.
+  await backend.records.dispatch.complete('demo-trip-3', 99_999)
+  await backend.records.wallet.simulatePayment('demo-trip-3')
+  assert.equal((await backend.records.wallet.settle('demo-trip-3')).posted, true)
   // Plant a marker in every restricted field, then read through every method.
   const saved = JSON.parse(backend.saved.get(RECORDS_KEY)!) as { data: ReturnType<typeof seedRecords> }
   for (const driver of saved.data.drivers) {
@@ -167,6 +173,7 @@ test('no method returns a restricted field to a limited role', async () => {
     assert.ok(!text.includes('MARK-DRIVER'), `${role} received restricted driver data`)
     assert.ok(!text.includes('MARK-VEHICLE'), `${role} received restricted vehicle data`)
     assert.doesNotMatch(text, /wallet|balance|ledger|centavos|share_bps|hasFinancialRecords|opening|earned|prepaid/i, `${role} received wallet data`)
+    assert.doesNotMatch(text, /settlement|outbox|idempotency|correlation|payment_reference|platform_fee|net_share|DEMO-(CASH|PAY|T10)|simulated/i, `${role} received settlement or event data`)
     // Mobile numbers are for dispatch only; the Store Keeper receives no driver at all.
     assert.equal(text.includes('MARK-CONTACT'), role === D, `${role} and mobile numbers`)
     if (role === S) assert.doesNotMatch(text, /DEMO-D\d|Demo","Driver|Demo Driver/)

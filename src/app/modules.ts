@@ -51,7 +51,7 @@ export const MODULES: readonly AppModule[] = [
     planned: ['Driver and vehicle assignment', 'Trip status updates and trip detail', 'Cash collection and meter readings', 'Dispatch activity history'],
     notBuilt: [
       'Reassigning a trip, or cancelling a booking that has no trip', 'Cash collection and meter readings',
-      'Fare settlement, driver wallets and earnings', 'Real payment confirmation and delivery to partner teams',
+      'Settlement at completion: the administrator simulates it in the wallet', 'Real payment confirmation and delivery to partner teams',
       'GPS, maps and live updates', 'Activity log entries for dispatch actions',
     ],
   },
@@ -61,8 +61,8 @@ export const MODULES: readonly AppModule[] = [
     access: { roles: ['administrator'] }, queues: [],
     planned: ['Earned Payout Balance and Prepaid Load per driver', 'Earnings and wallet ledger history', 'Settlement status per completed trip', 'Payout requests to Team 5'],
     notBuilt: [
-      'Settlement, platform fees and trip earnings',
-      'Cash collection, meter readings and real payment confirmation',
+      'Real cash collection and payment confirmation: both are simulated here',
+      'Meter readings, so Metered Taxi trips cannot be settled',
       'Top-ups, adjustments, refunds and reversals',
       'Payout requests and approvals',
       'Delivery to Team 5 and its acknowledgements',
