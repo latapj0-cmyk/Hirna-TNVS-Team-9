@@ -38,7 +38,7 @@ test('create, update and delete survive a reload', async () => {
 })
 
 test('damaged data is reported and left untouched until an explicit reset', async () => {
-  for (const raw of ['{not json', '[]', '{"schemaVersion":"1"}', '{"schemaVersion":2,"data":{}}', '{"schemaVersion":3,"data":{"drivers":[{}],"vehicles":[],"trips":[]}}', '{"schemaVersion":4,"data":{}}', '{"schemaVersion":4}', '{"schemaVersion":0,"data":{}}']) {
+  for (const raw of ['{not json', '[]', '{"schemaVersion":"1"}', '{"schemaVersion":2,"data":{}}', '{"schemaVersion":3,"data":{"drivers":[{}],"vehicles":[],"trips":[]}}', '{"schemaVersion":4,"data":{}}', '{"schemaVersion":4}', '{"schemaVersion":5,"data":{}}', '{"schemaVersion":5}', '{"schemaVersion":0,"data":{}}']) {
     const { saved, drivers, reset, session } = setup()
     saved.set(RECORDS_KEY, raw)
     await assert.rejects(drivers.list(), refuses('corrupt'), raw)

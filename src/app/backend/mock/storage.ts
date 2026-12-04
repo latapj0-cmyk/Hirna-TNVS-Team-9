@@ -12,12 +12,13 @@ import type { TripStatus } from '../../../types/database.ts'
 import type { DocumentStore } from './documentStore.ts'
 import { MOCK_CONFIRMED_BOOKING_ID, seedOperations, seedRecords, startWallets, type DemoRecords, type Operations, type WalletRecords } from './seed.ts'
 import { settlementsAgree } from './settlement.ts'
+import { topUpsAgree } from './topUps.ts'
 
 /** The current document and its backups, in IndexedDB. */
 export const RECORDS_KEY = 'records'
 /** Versions 1 and 2 were kept in localStorage under this key. It is only ever read, never changed or removed. */
 export const LEGACY_RECORDS_KEY = 'hirna.demo.records'
-export const SCHEMA_VERSION = 4
+export const SCHEMA_VERSION = 5
 
 const TRIP_STATUSES: readonly string[] = [...ACTIVE_TRIP_STATUSES, 'completed', 'cancelled', 'no_show'] satisfies TripStatus[]
 const BOOKING_STATUSES: readonly string[] = ['new', 'queued', 'assigned', 'cancelled', 'expired']
@@ -82,11 +83,11 @@ function isOperations(value: unknown): value is Operations {
     && unique(records.tripEvents.map((e) => e.id)) && records.tripEvents.every((e) => records.trips.some((t) => t.id === e.trip_id))
 }
 
-/** The operational checks, plus wallets, ledger, rates, opening balances, payment events and settlements. */
+/** The operational checks, plus wallets, ledger, rates, opening balances, payment events, settlements and top-ups. */
 export function isDemoRecords(value: unknown): value is DemoRecords {
   if (!isOperations(value)) return false
-  const { walletSetup: setup, fareSplitRules: rules, driverWallets: wallets, walletTransactions: ledger, tripSettlements, integrationEvents } = value as Operations & Record<string, unknown>
-  if (!hasStrings(setup, ['source', 'created_at', 'eligibility_reference_date']) || ![rules, wallets, ledger, tripSettlements, integrationEvents].every(Array.isArray)) return false
+  const { walletSetup: setup, fareSplitRules: rules, driverWallets: wallets, walletTransactions: ledger, tripSettlements, integrationEvents, walletTopUps } = value as Operations & Record<string, unknown>
+  if (!hasStrings(setup, ['source', 'created_at', 'eligibility_reference_date']) || ![rules, wallets, ledger, tripSettlements, integrationEvents, walletTopUps].every(Array.isArray)) return false
   if (!Array.isArray(rules) || !Array.isArray(wallets) || !Array.isArray(ledger)) return false
   const granted = setup.opening_balance_driver_ids
   const setupOk = ['seed', 'upgrade'].includes(String(setup.source)) && isTextOrNull(setup.backup_key)
@@ -99,7 +100,8 @@ export function isDemoRecords(value: unknown): value is DemoRecords {
     if (!hasStrings(e, ['id', 'driver_id', 'description', 'created_at', 'transaction_type']) || !isWhole(e.amount_centavos, 1) || !isWhole(e.balance_after_centavos, 0)) return false
     const type = Object.entries(LEDGER_TYPES).find(([name]) => name === e.transaction_type)?.[1]
     return type !== undefined && e.direction === type.direction && type.kinds.some((kind) => kind === e.wallet_kind)
-      && (e.transaction_type === 'opening_balance') === (e.trip_id === null)
+      // A top-up has none either: topUpsAgree compares its whole entry.
+      && (e.transaction_type === 'top_up' || (e.transaction_type === 'opening_balance') === (e.trip_id === null))
   })
   const shareOk = value.trips.every((t) => t.driver_share_bps === null || isShareBps(t.driver_share_bps))
   if (!setupOk || !ruleOk || !walletOk || !ledgerOk || !shareOk) return false
@@ -115,7 +117,8 @@ export function isDemoRecords(value: unknown): value is DemoRecords {
     // Each granted driver has one opening entry per balance, and nobody else has any.
     && sameList(records.walletTransactions.filter((e) => e.transaction_type === 'opening_balance').map((e) => `${e.driver_id} ${e.wallet_kind}`),
       records.walletSetup.opening_balance_driver_ids.flatMap((id) => WALLET_KINDS.map((kind) => `${id} ${kind}`)))
-    && settlementsAgree(records)
+    // Each type of entry has one owner: the line above, a settlement or a top-up.
+    && settlementsAgree(records) && topUpsAgree(records)
 }
 
 const sameList = (a: readonly string[], b: readonly string[]) => a.length === b.length && JSON.stringify([...a].sort()) === JSON.stringify([...b].sort())
@@ -149,6 +152,8 @@ function toVersion3(data: Operations, seeded: Operations, now: Date, fromVersion
 
 /** Two empty lists are added and nothing else changes. */
 const toVersion4 = (data: unknown): unknown => (isObject(data) ? { ...data, tripSettlements: [], integrationEvents: [] } : data)
+/** One empty list is added and nothing else changes. */
+const toVersion5 = (data: unknown): unknown => (isObject(data) ? { ...data, walletTopUps: [] } : data)
 
 const damaged = () => new RecordsError('corrupt', 'The demo data saved in this browser is damaged. Reset the demo data to continue.')
 const newer = () => new RecordsError('newer_version', 'The saved demo data comes from a newer version of this app. Update the app to open it. It cannot be changed or reset here.')
@@ -164,12 +169,13 @@ function openEnvelope(text: string): { version: number; data: unknown } {
 /** Records to work with, and the original text to keep beside them if they had to be upgraded. */
 type Loaded = { records: DemoRecords; backup?: { key: string; text: string } }
 
-/** Reads what is saved in IndexedDB: the current version, or version 3, which is upgraded. */
+/** Reads what is saved in IndexedDB: the current version, or version 3 or 4, which is upgraded. */
 function load(text: string, keys: readonly string[]): Loaded {
   const { version, data } = openEnvelope(text)
-  const records = version === 3 ? toVersion4(data) : data
-  if ((version !== 3 && version !== SCHEMA_VERSION) || !isDemoRecords(records)) throw damaged()
-  return version === 3 ? { records, backup: { key: freeKey('v3', keys), text } } : { records }
+  const older = version === 3 || version === 4
+  const records = version === 3 ? toVersion5(toVersion4(data)) : version === 4 ? toVersion5(data) : data
+  if ((!older && version !== SCHEMA_VERSION) || !isDemoRecords(records)) throw damaged()
+  return older ? { records, backup: { key: freeKey(`v${version}`, keys), text } } : { records }
 }
 /** Damaged text of this or an older version is not newer, so it can still be replaced by a reset. */
 function isNewer(text: string): boolean {
@@ -186,8 +192,8 @@ function freeKey(name: string, keys: readonly string[]): string {
 }
 
 /**
- * What no change may alter: how the wallets were set up, ledger entries, settlements, events, what a trip was
- * assigned, how and when it ended, the terms of a booking that has a trip, and share rules, except that the current
+ * What no change may alter: how the wallets were set up, ledger entries, settlements, events, top-ups, what a trip
+ * was assigned, how and when it ended, the terms of a booking that has a trip, and share rules, except that the current
  * one can be closed. New records are added after the existing ones. Exported for the tests, because the other checks
  * refuse most of these changes as well.
  */
@@ -196,6 +202,7 @@ export const permanent = (records: DemoRecords, like = records) => JSON.stringif
   records.walletTransactions.slice(0, like.walletTransactions.length),
   records.tripSettlements.slice(0, like.tripSettlements.length),
   records.integrationEvents.slice(0, like.integrationEvents.length),
+  records.walletTopUps.slice(0, like.walletTopUps.length),
   records.trips.slice(0, like.trips.length).map((trip, index) => [
     trip.id, trip.booking_id, trip.driver_id, trip.vehicle_id, trip.assigned_at, trip.driver_share_bps,
     like.trips[index].completed_at === null ? null : trip.completed_at,
@@ -244,7 +251,7 @@ export function createRecordsStore(
     const previous = version === 1 ? toVersion2(data, seeded) : data
     if (!isOperations(previous)) throw damaged()
     const backup = { key: freeKey(`v${version}`, keys), text }
-    const records = toVersion4(toVersion3(previous, seeded, at, version, backup.key))
+    const records = toVersion5(toVersion4(toVersion3(previous, seeded, at, version, backup.key)))
     if (!isDemoRecords(records)) throw damaged()
     return { records, backup }
   }

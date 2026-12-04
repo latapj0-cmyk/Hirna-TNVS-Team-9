@@ -1,5 +1,6 @@
 // Wallet repository over browser storage, administrator only. It shows fictional balances, ledger entries and
-// settlements, keeps the share rates, and runs the two simulated steps in settlement.ts. No money moves.
+// settlements, keeps the share rates, runs the two simulated steps in settlement.ts and records the simulated top-ups
+// of topUps.ts. No money moves.
 // The first read may create the demo records or upgrade older ones, like a read by any other module. The
 // role check is demo behaviour only, not security.
 import { paymentState } from '../../../features/dispatch/rules.ts'
@@ -13,6 +14,7 @@ import type { DemoRecords } from './seed.ts'
 import { postSettlement, receivePaymentEvent, settlementStatus, simulatedPaymentEvent } from './settlement.ts'
 import { find, newId } from './shared.ts'
 import type { RecordsStore } from './storage.ts'
+import { postTopUp } from './topUps.ts'
 
 /** Fields are picked one by one so that new trip or booking data is not exposed by default. */
 function settlementView(trip: Trip, records: DemoRecords): CompletedTripSettlement {
@@ -126,6 +128,33 @@ export function createWallet(
     async settle(tripId) {
       administrator()
       return store.update((records) => postSettlement(records, tripId, now()))
+    },
+    async getTopUps() {
+      administrator()
+      const { drivers, driverWallets, walletTransactions, walletTopUps } = await store.read()
+      const balanceAfter = new Map(walletTransactions.map((entry) => [entry.id, entry.balance_after_centavos]))
+      return {
+        drivers: driverWallets.map(({ driver_id, prepaid_load_centavos }) => {
+          const driver = find(drivers, driver_id, 'driver')
+          const own = walletTopUps.filter((topUp) => topUp.driver_id === driver_id)
+          const last = own.at(-1)
+          return {
+            driver_id, driver_code: driver.driver_code, driver_name: fullName(driver), driver_status: driver.status, prepaid_load_centavos, top_up_count: own.length,
+            last_top_up: last ? { amount_centavos: last.amount_centavos, external_reference: last.external_reference, created_at: last.created_at } : null,
+          }
+        }).sort((a, b) => a.driver_code.localeCompare(b.driver_code)),
+        top_ups: walletTopUps.map(({ request_id: _requestId, ...topUp }) => {
+          const driver = find(drivers, topUp.driver_id, 'driver')
+          return { ...topUp, driver_code: driver.driver_code, driver_name: fullName(driver), balance_after_centavos: balanceAfter.get(topUp.wallet_transaction_id) ?? 0 }
+        }).sort((a, b) => b.created_at.localeCompare(a.created_at)),
+      }
+    },
+    async recordTopUp(request) {
+      administrator()
+      return store.update((records) => {
+        administrator() // the session can have changed while this waited for another tab
+        return postTopUp(records, request, now())
+      })
     },
   }
 }

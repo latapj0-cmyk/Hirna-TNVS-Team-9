@@ -20,11 +20,11 @@ const hasExactly = (value: Record<string, unknown>, keys: readonly string[]) =>
   Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key))
 const isText = (value: unknown): value is string => typeof value === 'string' && value !== '' && value === value.trim()
 /** A UTC time exactly as the app writes it, so that one moment has one spelling. */
-const isTime = (value: unknown): value is string => {
+export const isTime = (value: unknown): value is string => {
   const time = typeof value === 'string' ? Date.parse(value) : Number.NaN
   return !Number.isNaN(time) && new Date(time).toISOString() === value
 }
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+export const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
 /** Fictional. No Team 10 reference exists in this demo. */
 export const externalBookingId = (bookingId: string) => `DEMO-T10-${bookingId}`
@@ -272,13 +272,14 @@ function isSavedPaymentEvent(event: PaymentEvent, records: DemoRecords): boolean
 
 /**
  * Every payment event fits its booking, and every settlement has exactly the ledger entry and outbox event that its
- * trip, booking, saved rate and payment event give. Nothing is left over. Balances are checked by `ledgerAgrees`.
+ * trip, booking, saved rate and payment event give. No trip entry or event is left over. Balances are checked by
+ * `ledgerAgrees`, and the entries of top-ups by `topUpsAgree`.
  */
 export function settlementsAgree(records: DemoRecords): boolean {
   const { integrationEvents: events, tripSettlements: settlements, trips, walletTransactions } = records
   if (!events.every(isObject) || !settlements.every(isObject)) return false
   const received = events.filter(isPaymentEvent)
-  const ledger = walletTransactions.filter((entry) => entry.transaction_type !== 'opening_balance')
+  const ledger = walletTransactions.filter((entry) => entry.transaction_type !== 'opening_balance' && entry.transaction_type !== 'top_up')
   return eventsAreUnique(events)
     && received.every((event) => isSavedPaymentEvent(event, records))
     && unique(received.map((event) => event.payload.external_booking_id)) && unique(received.map((event) => event.payload.payment_reference))

@@ -123,7 +123,7 @@ Ride, payment, settlement and vehicle availability are separate states (`trips.s
 3. Insert the immutable wallet ledger entry and the unique `trip_settlements` row.
 4. Add the outbound Team 5 outbox event.
 
-Driver wallets change only through verified settlement. Completion, cash collection, payment confirmation and settlement must be safe to repeat and must never create a second ledger entry, settlement or outbox event.
+Driver wallets change only through verified settlement or an audited Administrator top-up. A top-up (mock mode only) credits Prepaid Load, requires a reason, and saves the balance, an immutable ledger entry and the top-up record together; repeating it must never credit twice. Completion, cash collection, payment confirmation and settlement must be safe to repeat and must never create a second ledger entry, settlement or outbox event.
 Do not call Team 5 directly from a browser transaction. Persist an outbox event and let a server-side Edge Function/worker deliver and retry it.
 
 ### 6.3 Closed-loop maintenance and stock requisition

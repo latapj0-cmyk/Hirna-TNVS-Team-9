@@ -8,7 +8,7 @@ const DATABASE = 'hirna.demo'
  * Raised together with a records version that older builds must not touch. The browser refuses a database to any
  * build that asks for a lower version, so such a build can neither read, change nor reset the newer records.
  */
-const DATABASE_VERSION = 2
+const DATABASE_VERSION = 3
 const STORE = 'documents'
 /**
  * How long opening may take. It normally takes milliseconds. Only another tab that was suspended or is busy, and so
@@ -66,7 +66,7 @@ function open(factory: () => IDBFactory, onLost: () => void): Promise<IDBDatabas
     const release = () => { request.onupgradeneeded = request.onblocked = request.onerror = request.onsuccess = null }
     const timer = setTimeout(() => fail(tooSlow()), OPEN_TIMEOUT_MS)
 
-    // From version 1 nothing is converted here: the documents stay, and storage.ts upgrades them.
+    // From an older version nothing is converted here: the documents stay, and storage.ts upgrades them.
     request.onupgradeneeded = () => {
       if (!request.result.objectStoreNames.contains(STORE)) request.result.createObjectStore(STORE)
     }

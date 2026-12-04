@@ -5,7 +5,8 @@ import { createRecords } from '../../src/app/backend/mock/repositories.ts'
 import { createRecordsStore, type KeyValueStore } from '../../src/app/backend/mock/storage.ts'
 import type { DriverInput } from '../../src/features/drivers/types.ts'
 import type { VehicleInput } from '../../src/features/fleet/types.ts'
-import { RecordsError } from '../../src/lib/records.ts'
+import type { TopUpRequest } from '../../src/features/wallet/types.ts'
+import { newRequestId, RecordsError } from '../../src/lib/records.ts'
 import type { Team9Role } from '../../src/types/database.ts'
 
 export const NOW = new Date('2026-12-03T02:00:00Z')
@@ -58,6 +59,11 @@ export const driverInput = (change: Partial<DriverInput> = {}): DriverInput => (
   driver_code: 'DEMO-NEW', first_name: 'New', middle_name: null, last_name: 'Driver', mobile_number: null, email: null,
   lto_license_number: null, lto_dl_codes: [], license_valid_until: null, ltfrb_accreditation_number: null,
   status: 'pending', notes: null, documents: [], ...change,
+})
+
+/** A new request each time, for a driver that has no top-up yet. */
+export const topUp = (change: Partial<TopUpRequest> = {}): TopUpRequest => ({
+  request_id: newRequestId(), driver_id: 'demo-driver-6', amount_centavos: 50_000, external_reference: null, reason: 'Sample reason', seen_top_ups: 0, ...change,
 })
 
 export const vehicleInput = (change: Partial<VehicleInput> = {}): VehicleInput => ({

@@ -16,6 +16,7 @@ import { VehicleFormPage } from '../features/fleet/VehicleFormPage.tsx'
 import { VehicleProfilePage } from '../features/fleet/VehicleProfilePage.tsx'
 import { RatePolicyPage } from '../features/wallet/RatePolicyPage.tsx'
 import { SettlementMonitorPage } from '../features/wallet/SettlementMonitorPage.tsx'
+import { TopUpsPage } from '../features/wallet/TopUpsPage.tsx'
 import { WalletPage } from '../features/wallet/WalletPage.tsx'
 import { AppShell } from './AppShell.tsx'
 import { AuthProvider } from './AuthProvider.tsx'
@@ -60,6 +61,7 @@ export function App() {
                   <Route path="/dispatch/bookings/:id" element={guarded('dispatch', <BookingPage />)} />
                   <Route path="/dispatch/trips/:id" element={guarded('dispatch', <TripPage />)} />
                   <Route path="/wallet/settlements" element={<RequireModule module={moduleByKey('wallet') as AppModule}><SettlementMonitorPage /></RequireModule>} />
+                  <Route path="/wallet/top-ups" element={<RequireModule module={moduleByKey('wallet') as AppModule}><TopUpsPage /></RequireModule>} />
                   <Route path="/wallet/rates" element={<RequireModule module={moduleByKey('wallet') as AppModule}><RatePolicyPage /></RequireModule>} />
                 </>
               )}

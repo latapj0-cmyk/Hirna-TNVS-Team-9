@@ -60,13 +60,13 @@ const CLOSE_TABS = /Close or reload older Hirna tabs, then try again/
 const HANDLERS: Handler[] = ['onupgradeneeded', 'onblocked', 'onerror', 'onsuccess']
 const outcome = (promise: Promise<unknown>) => promise.then((value) => `got ${String(value)}`, (error: Error) => error.message)
 
-test('a normal open is used for every later call, keeps version 2, and leaves no handler behind', async () => {
+test('a normal open is used for every later call, asks for version 3, and leaves no handler behind', async () => {
   const { requests, documents, succeed } = scripted()
   const reads = [documents.read('a'), documents.read('b')]
   const database = connection('first')
   succeed(0, database)
   assert.deepEqual(await Promise.all(reads), ['first', 'first'])
-  assert.deepEqual([requests.length, requests[0].version], [1, 2])
+  assert.deepEqual([requests.length, requests[0].version], [1, 3])
   assert.deepEqual(HANDLERS.map((name) => requests[0][name]), [null, null, null, null])
   mock.timers.tick(OPEN_TIMEOUT_MS * 10)
   assert.equal(await documents.read('a'), 'first')

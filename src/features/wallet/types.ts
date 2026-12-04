@@ -16,21 +16,49 @@ export type DriverWallet = {
 }
 
 /**
- * Append-only. `opening_balance` is a fictional starting balance: not a trip, not earned and not settled. The
- * other two are written by a settlement. `opening_balance` and `direction` exist in the mock only, not in SQL.
+ * Append-only. `opening_balance` is a fictional starting balance: not a trip, not earned and not settled. `top_up` is
+ * written by a top-up and the other two by a settlement. `opening_balance` and `direction` exist in the mock only, not
+ * in SQL.
  */
 export type WalletTransaction = {
   id: string
   driver_id: string
   wallet_kind: WalletKind
-  transaction_type: 'opening_balance' | 'trip_credit' | 'cash_commission_debit'
+  transaction_type: 'opening_balance' | 'top_up' | 'trip_credit' | 'cash_commission_debit'
   direction: 'credit' | 'debit'
   amount_centavos: number
   balance_after_centavos: number
-  /** Null for an opening balance only. */
+  /** Null for an opening balance and a top-up. */
   trip_id: string | null
   description: string
   created_at: string
+}
+
+/**
+ * A SIMULATED prepaid-load top-up, recorded by the administrator: no payment was received, and Team 5 is not told.
+ * Written together with its ledger entry and balance, and never changed or removed.
+ */
+export type WalletTopUp = {
+  /** The transaction ID, made from the request ID. */
+  id: string
+  /** The same request can be repeated and is recorded once. */
+  request_id: string
+  driver_id: string
+  amount_centavos: number
+  currency: 'PHP'
+  /** As typed, with single spaces. Unique per driver, whatever the spacing and letter case. */
+  external_reference: string | null
+  reason: string
+  wallet_transaction_id: string
+  recorded_by: 'administrator'
+  created_at: string
+  simulated: true
+}
+
+/** What the administrator enters, and what the screen showed at that moment. */
+export type TopUpRequest = Pick<WalletTopUp, 'request_id' | 'driver_id' | 'amount_centavos' | 'external_reference' | 'reason'> & {
+  /** How many top-ups of this driver the screen knew. Another number means that one was added since. */
+  seen_top_ups: number
 }
 
 /** One rate and the time it applied. A change closes the current rule and adds a new one. */
@@ -208,6 +236,26 @@ export type WalletOverview = {
   setup: Pick<WalletSetup, 'source' | 'created_at' | 'eligibility_reference_date'>
 }
 
+export type TopUpView = Omit<WalletTopUp, 'request_id'> & { driver_code: string; driver_name: string; balance_after_centavos: number }
+
+export type TopUpDriver = {
+  driver_id: string
+  driver_code: string
+  driver_name: string
+  /** For information. A driver of any status can be topped up, and a top-up changes no status. */
+  driver_status: DriverStatus
+  prepaid_load_centavos: number
+  top_up_count: number
+  last_top_up: Pick<WalletTopUp, 'amount_centavos' | 'external_reference' | 'created_at'> | null
+}
+
+export type TopUpOverview = {
+  /** Every driver on record. */
+  drivers: TopUpDriver[]
+  /** Newest first. */
+  top_ups: TopUpView[]
+}
+
 /** Administrator only, every method. */
 export type WalletRepository = {
   /** Newest completion first; trips without a completion time last. */
@@ -224,4 +272,7 @@ export type WalletRepository = {
   simulatePayment: (tripId: string) => Promise<{ recorded: boolean; state: SettlementState }>
   /** Settles the trip if nothing blocks it. `posted` is true only for the one call that settled it. */
   settle: (tripId: string) => Promise<{ posted: boolean; state: SettlementState }>
+  getTopUps: () => Promise<TopUpOverview>
+  /** Adds a SIMULATED top-up to the prepaid load. `posted` is false if this very request was recorded before. */
+  recordTopUp: (request: TopUpRequest) => Promise<{ posted: boolean; top_up_id: string }>
 }

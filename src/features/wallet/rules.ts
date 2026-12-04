@@ -1,7 +1,8 @@
-// Wallet rules: share rates, money in centavos, the fare split and ledger consistency. Settling is in mock/settlement.ts.
+// Wallet rules: share rates, money in centavos, the fare split, top-up input and ledger consistency. Settling is in
+// mock/settlement.ts and recording a top-up in mock/topUps.ts.
 import type { ServiceType } from '../../types/database.ts'
 import { formatPhp } from '../../utils/format.ts'
-import type { DriverWallet, FareSplitRule, SettlementState, WalletKind, WalletTransaction } from './types.ts'
+import type { DriverWallet, FareSplitRule, SettlementState, WalletKind, WalletTopUp, WalletTransaction } from './types.ts'
 
 export const SERVICE_TYPES: readonly ServiceType[] = ['city_ride', 'airport_transfer', 'intercity', 'parcel_delivery', 'metered_taxi']
 
@@ -47,9 +48,41 @@ export function splitFare(grossCentavos: number, driverShareBps: number): { shar
   return { share, fee: grossCentavos - share }
 }
 
+export const TOP_UP_MIN_CENTAVOS = 100
+/** Per top-up. There is no limit per day or in total. */
+export const TOP_UP_MAX_CENTAVOS = 5_000_000
+
+/** Reads typed pesos digit by digit, without a fraction. Null unless it is a plain amount with at most two decimals. */
+export function parsePesos(value: string): number | null {
+  const match = /^(\d+|[1-9]\d{0,2}(?:,\d{3})+)(?:\.(\d{1,2}))?$/.exec(value.trim())
+  return match && Number(match[1].replaceAll(',', '')) * 100 + Number((match[2] ?? '').padEnd(2, '0'))
+}
+
+/** Single spaces, none around it; blank becomes null. */
+export const cleanReference = (value: string | null): string | null => value?.trim().replace(/\s+/g, ' ') || null
+/** Two references with the same key are the same reference. */
+export const referenceKey = (reference: string): string => reference.trim().replace(/\s+/g, ' ').toLowerCase()
+
+/** What is wrong with a top-up, by field. Used by the form, when one is recorded, and to check saved ones. */
+export function topUpProblems(
+  { driver_id, amount_centavos, external_reference, reason }: { [Key in 'driver_id' | 'amount_centavos' | 'external_reference' | 'reason']: WalletTopUp[Key] | null },
+): Partial<Record<'driver_id' | 'amount' | 'external_reference' | 'reason', string>> {
+  const tooMuch = typeof amount_centavos === 'number' && amount_centavos > TOP_UP_MAX_CENTAVOS
+  const amount = tooMuch ? `The largest top-up is ${formatCentavos(TOP_UP_MAX_CENTAVOS)}.`
+    : !isWhole(amount_centavos, Number.MIN_SAFE_INTEGER) ? 'Enter an amount in pesos with at most two decimals.'
+    : amount_centavos < TOP_UP_MIN_CENTAVOS ? `The smallest top-up is ${formatCentavos(TOP_UP_MIN_CENTAVOS)}.` : null
+  return {
+    ...(typeof driver_id === 'string' && driver_id !== '' ? {} : { driver_id: 'Choose a driver.' }),
+    ...(amount === null ? {} : { amount }),
+    ...(external_reference === null || typeof external_reference === 'string' ? {} : { external_reference: 'The reference is not text.' }),
+    ...(typeof reason === 'string' && reason.trim() !== '' ? {} : { reason: 'Enter a reason.' }),
+  }
+}
+
 /** What each ledger type does. An opening balance exists for both balances. */
 export const LEDGER_TYPES: Record<WalletTransaction['transaction_type'], { label: string; direction: 'credit' | 'debit'; kinds: readonly WalletKind[] }> = {
   opening_balance: { label: 'Fictional opening balance', direction: 'credit', kinds: WALLET_KINDS },
+  top_up: { label: 'Simulated top-up', direction: 'credit', kinds: ['prepaid_load'] },
   trip_credit: { label: 'Simulated digital trip: driver share', direction: 'credit', kinds: ['earned_payout'] },
   cash_commission_debit: { label: 'Simulated cash trip: platform commission', direction: 'debit', kinds: ['prepaid_load'] },
 }

@@ -181,7 +181,7 @@ test('insufficient load: the event is kept, nothing is posted, and repeated retr
   const view = await row(app, id)
   assert.deepEqual([view.settlement, view.amounts!.platform_fee_centavos, view.balance_centavos, view.settled, view.outbox_event], ['insufficient_prepaid_load', 2_400, 2_000, null, null])
 
-  // Top-ups are not built, so a fixture supplies the load: the kept event is then enough, and it posts once.
+  // The load then becomes exactly enough (a real top-up does this in walletTopUps.test.ts): the kept event is enough, and it posts once.
   tamper(app, (records) => {
     const opening = records.walletTransactions.find((e) => e.driver_id === 'demo-driver-6' && e.wallet_kind === 'prepaid_load')!
     opening.amount_centavos = opening.balance_after_centavos = walletOf(records, 'demo-driver-6').prepaid_load_centavos = 2_400

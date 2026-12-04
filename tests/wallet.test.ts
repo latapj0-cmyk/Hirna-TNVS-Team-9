@@ -1,5 +1,5 @@
 // Wallet access, and the list of completed trips. Balances, rates and driver records are in walletFoundation.test.ts,
-// payment events and settlement in walletSettlement.test.ts.
+// payment events and settlement in walletSettlement.test.ts, top-ups in walletTopUps.test.ts.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
@@ -10,7 +10,7 @@ import { RECORDS_KEY, type KeyValueStore } from '../src/app/backend/mock/storage
 import { canOpen, moduleByKey, moduleForPath, modulesFor } from '../src/app/modules.ts'
 import type { WalletRepository } from '../src/features/wallet/types.ts'
 import type { Team9Role } from '../src/types/database.ts'
-import { memory, NOW, refuses, setup } from './support/records.ts'
+import { memory, NOW, refuses, setup, topUp } from './support/records.ts'
 
 const REFUSED: readonly (Team9Role | null)[] = ['operational_dispatcher', 'fleet_auditor', 'store_keeper', null]
 const wallet = moduleByKey('wallet')!
@@ -22,6 +22,8 @@ const METHODS: Record<keyof WalletRepository, (repository: WalletRepository) => 
   setRate: (r) => r.setRate('city_ride', 8000),
   simulatePayment: (r) => r.simulatePayment('demo-trip-3'),
   settle: (r) => r.settle('demo-trip-3'),
+  getTopUps: (r) => r.getTopUps(),
+  recordTopUp: (r) => r.recordTopUp(topUp()),
 }
 
 /** Every storage call is recorded, so a refused call can be shown to touch nothing. */
@@ -56,15 +58,15 @@ test('every wallet route belongs to the module and is wrapped in its guard', () 
   // The module route wraps every screen in RequireModule; the extra routes must do so themselves.
   assert.match(app, /<RequireModule module=\{module\}>\{screens\[module\.key\]/)
   assert.equal(app.match(/<WalletPage/g)?.length, 1)
-  for (const [path, page] of [['settlements', 'SettlementMonitorPage'], ['rates', 'RatePolicyPage']]) {
+  for (const [path, page] of [['settlements', 'SettlementMonitorPage'], ['top-ups', 'TopUpsPage'], ['rates', 'RatePolicyPage']]) {
     assert.ok(app.includes(`path="/wallet/${path}" element={<RequireModule module={moduleByKey('wallet') as AppModule}><${page} /></RequireModule>}`), path)
     assert.equal(app.split(`<${page}`).length, 2)
   }
-  for (const path of ['/wallet', '/wallet/settlements', '/wallet/rates']) assert.equal(moduleForPath(path), wallet)
-  assert.deepEqual([...app.matchAll(/path="(\/wallet[^"]*)"/g)].map((match) => match[1]), ['/wallet/settlements', '/wallet/rates'])
+  for (const path of ['/wallet', '/wallet/settlements', '/wallet/top-ups', '/wallet/rates']) assert.equal(moduleForPath(path), wallet)
+  assert.deepEqual([...app.matchAll(/path="(\/wallet[^"]*)"/g)].map((match) => match[1]), ['/wallet/settlements', '/wallet/top-ups', '/wallet/rates'])
 })
 
-test('the repository offers the two simulated steps, and no top-up, refund, reversal, payout or delivery', () => {
+test('the repository offers the two simulated steps and top-ups, and no edit, deletion, correction, refund, reversal, payout or delivery', () => {
   assert.deepEqual(Object.keys(setup().wallet).sort(), Object.keys(METHODS).sort())
 })
 
@@ -130,7 +132,8 @@ test('the first read creates the records once; after that no wallet read writes 
   await context.wallet.getOverview()
   await context.wallet.listCompletedTrips()
   await context.wallet.listRates()
-  assert.deepEqual(backing.calls, [`read ${RECORDS_KEY}`, `read ${RECORDS_KEY}`, `read ${RECORDS_KEY}`])
+  await context.wallet.getTopUps()
+  assert.deepEqual(backing.calls, [`read ${RECORDS_KEY}`, `read ${RECORDS_KEY}`, `read ${RECORDS_KEY}`, `read ${RECORDS_KEY}`])
   assert.deepEqual([...backing.saved], before)
 })
 
@@ -219,8 +222,8 @@ test('the wallet makes no network request', async () => {
     globalThis.fetch = original
   }
   assert.equal(requests, 0)
-  for (const file of ['app/backend/mock/walletRepository.ts', 'app/backend/mock/documentStore.ts', 'features/wallet/types.ts', 'features/wallet/rules.ts',
-    'features/wallet/parts.tsx', 'features/wallet/WalletPage.tsx', 'features/wallet/RatePolicyPage.tsx', 'features/wallet/SettlementMonitorPage.tsx']) {
+  for (const file of ['app/backend/mock/walletRepository.ts', 'app/backend/mock/topUps.ts', 'app/backend/mock/documentStore.ts', 'features/wallet/types.ts', 'features/wallet/rules.ts',
+    'features/wallet/parts.tsx', 'features/wallet/WalletPage.tsx', 'features/wallet/RatePolicyPage.tsx', 'features/wallet/SettlementMonitorPage.tsx', 'features/wallet/TopUpsPage.tsx']) {
     const source = readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8')
     assert.doesNotMatch(source, /supabase|fetch\(|XMLHttpRequest|WebSocket/i, file)
   }
@@ -228,5 +231,5 @@ test('the wallet makes no network request', async () => {
 
 test('the module lists what is not built', () => {
   const missing = wallet.notBuilt!.join(' ')
-  for (const word of [/payment confirmation/, /Meter readings/, /Top-ups/, /refunds/, /Payout/, /Delivery to Team 5/]) assert.match(missing, word)
+  for (const word of [/payment confirmation/, /Meter readings/, /Real top-up payments/, /Corrections/, /refunds/, /Payout/, /Delivery to Team 5/]) assert.match(missing, word)
 })

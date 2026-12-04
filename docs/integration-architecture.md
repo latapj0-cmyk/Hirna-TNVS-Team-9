@@ -63,6 +63,7 @@ not an integration, and no partner has approved its details:
 
 - It has `payment.confirmed` and the provisional `payment.cash_collected` as received messages, and
   `trip.settlement.posted` as a queued one with 0 delivery attempts.
+- A top-up creates no message. Team 5 is not told of it.
 - Every message carries `simulated: true`. The cash event is also marked `provisional: true`.
 - Booking and payment references are made up (`DEMO-T10-…`, `DEMO-PAY-…`, `DEMO-CASH-…`).
 - Amounts are whole centavos. The unit for real messages is still to be agreed.

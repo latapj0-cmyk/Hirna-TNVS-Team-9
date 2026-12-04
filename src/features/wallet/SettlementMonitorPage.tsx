@@ -124,7 +124,7 @@ const ACTIONS = {
   },
   insufficient_prepaid_load: {
     button: 'Retry settlement (simulated)', title: 'Retry the settlement?', confirm: 'Retry',
-    note: 'The trip settles only if the prepaid load now covers the platform fee. Top-ups are not built yet. Nothing is retried automatically.',
+    note: 'The trip settles only if the prepaid load now covers the platform fee. A top-up adds load. Nothing is retried automatically.',
   },
 } as const
 
